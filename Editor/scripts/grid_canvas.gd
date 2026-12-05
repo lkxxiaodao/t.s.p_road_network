@@ -11,7 +11,9 @@ const PPM := 4.0              ## 像素 / 米 —— 全项目唯一真值
 const GRID_METERS := 5.0      ## 最细网格间距（米）
 const MAGNET_PX := 14.0       ## 节点磁吸半径（屏幕像素，不随缩放变化）
 const ANGLE_LOCK_STEP_DEG := 45.0   ## 按住 Shift 拖时的锁角步长（相对起点：0°/45°/90°）
-const MEASURE_COLOR := Color(1.0, 0.55, 0.15, 0.95)   ## 测量线颜色（临时线，不进 Doc）
+const ANGLE_SNAP_STEP_DEG := 15.0   ## 「角度吸附」开着时的步长（15° 一档：正交/斜交都顺手）
+## 测量线颜色（临时线，不进 Doc）。★ 读令牌而不是写死：换配色后测量线也要跟着走。
+const MEASURE_TOKEN := "snap_free"
 const BOX_CLICK_M := 2.0            ## 框选拖出的矩形小于这个（米）→ 当成右键单击（在选中集里加/减一条）
 
 ## 网格分级（LOD）：倍数是相对最细格。1→5m、5→25m、25→125m。
@@ -20,35 +22,9 @@ const LOD_MUL: Array[int] = [1, 5, 25, 125]
 const FADE_NEAR_PX := 60.0     ## 某级线屏幕间距低于此值 → 完全隐藏
 const FADE_FAR_PX := 80.0     ## 某级线屏幕间距高于此值 → 完全显示
 
-## ★ 画布配色一律读 `UITokens`（视觉唯一真值，见 docs/ui/UI-R0 §1.1/§1.1b）。
-##   **不要再写死十六进制**，也不要在 `GridCanvas.tscn` 里覆盖这四个 export ——
-##   早先场景里覆盖了 background_color 与 line_color，只改脚本默认值完全没效果（踩过）。
-@export var background_color: Color = UITokens.SURFACE_0:
-	set(v):
-		background_color = v
-		queue_redraw()
-
-@export var line_color: Color = UITokens.GRID_FINE:
-	set(v):
-		line_color = v
-		queue_redraw()
-
-@export var major_color: Color = UITokens.GRID_MAJOR:
-	set(v):
-		major_color = v
-		queue_redraw()
-
-## 125 m 那一级（LOD 最后两档）—— 远景第一眼分层靠它
-@export var bold_color: Color = UITokens.GRID_BOLD:
-	set(v):
-		bold_color = v
-		queue_redraw()
-
-@export var origin_color: Color = UITokens.GRID_AXIS:
-	set(v):
-		origin_color = v
-		queue_redraw()
-
+## ★ 画布配色一律**在绘制时**读 `UITokens`（视觉唯一真值，见 docs/ui/UI-R0 §1.1/§1.1b）。
+##   2026-12-05 起不再用 `@export` 颜色：导出变量在实例化时取一次值，换配色后不会跟着变
+##   —— 表现就是"界面换肤了、画布还是旧色"。需要临时试色请直接改 `ui/palettes.gd`。
 @export_range(2.0, 32.0, 1.0) var origin_arm_px: float = 6.0:
 	set(v):
 		origin_arm_px = v
@@ -56,6 +32,10 @@ const FADE_FAR_PX := 80.0     ## 某级线屏幕间距高于此值 → 完全显
 
 ## ★ 会话级设置（X 键切，状态栏显示）：不进 .spmap / .spdeco，也不写 user://
 var snap_enabled: bool = true        ## 格点吸附开关；关掉 = 只留节点磁吸
+## ★ 角度吸附（A 键 / 上下文条胶囊；2026-12-05）：开着时画路与拖端点按 15° 一档对齐方向。
+##   与 Shift 的关系：Shift 永远是 45° 粗档（更"硬"），角度吸附是 15° 细档（默认档）。
+##   只约束**方向**，长度照旧跟着光标走；吸到已有节点时节点优先，方向让位。
+var angle_snap: bool = false
 
 ## ★ M 键测量（临时线）：只活在内存里，不写 Doc、不进撤销栈
 var measuring := false
@@ -71,6 +51,10 @@ var box_selecting := false
 var box_start_m := Vector2.ZERO
 var box_end_m := Vector2.ZERO
 var _sel_node: Node2D = null         ## 多选高亮 / 框选矩形专用子节点
+
+## ★ Alt + 左键拖 = 整体平移选中的路（2026-12-05）
+var _moving := false
+var _move_start_m := Vector2.ZERO
 
 ## ★ C3 脏标记：网格线是画在世界坐标里的，相机一动可见范围就变 → 必须重画；
 ##   但相机不动时（最常见）每帧重画一遍纯属白烧，大图尤其明显。
@@ -112,8 +96,10 @@ func _grid_sig_now() -> String:
 		cp = cam.global_position
 		cz = cam.zoom
 	var vs := get_viewport_rect().size
-	return "%.2f/%.2f/%.4f/%.4f|%dx%d|%d%d" % [cp.x, cp.y, cz.x, cz.y,
-		int(vs.x), int(vs.y), int(_show_grid_layer()), int(_show_basemap_layer())]
+	# ★ 末段是配色版本号：换配色必须整层重画（网格四档 + 画布底色都在令牌里）
+	return "%.2f/%.2f/%.4f/%.4f|%dx%d|%d%d|%d" % [cp.x, cp.y, cz.x, cz.y,
+		int(vs.x), int(vs.y), int(_show_grid_layer()), int(_show_basemap_layer()),
+		UITokens.revision]
 
 func _unhandled_input(event: InputEvent) -> void:
 	if Engine.is_editor_hint():
@@ -218,6 +204,21 @@ func _dispatch(event: InputEvent) -> void:
 		_refresh_sel()
 		get_viewport().set_input_as_handled()
 		return
+	# ★ Alt + 左键拖 = 整体平移选中的路（2026-12-05）。
+	#   道路模式下左键拖本来是"画新路"，所以必须用修饰键区分；按住 Alt 时按下即进入移动，
+	#   不再落到模式里。撤销由 `_unhandled_input` 的 begin_edit/end_edit 包住（拖一次 = 一步）。
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT \
+			and event.alt_pressed and EditorApp.mode == EditorMode.Kind.ROAD:
+		if event.pressed:
+			_try_begin_move(mouse_world_meters())
+		else:
+			_finish_move()
+		get_viewport().set_input_as_handled()
+		return
+	if event is InputEventMouseMotion and _moving:
+		_update_move(mouse_world_meters())
+		get_viewport().set_input_as_handled()
+		return
 	var world_m := mouse_world_meters()
 	match EditorApp.mode:
 		EditorMode.Kind.ROAD:
@@ -228,6 +229,36 @@ func _dispatch(event: InputEvent) -> void:
 			EditorApp.traffic_mode.handle(event, world_m, self, EditorApp.doc)
 		EditorMode.Kind.DECO:
 			EditorApp.deco_mode.handle(event, world_m, self, EditorApp.doc)
+
+# --- Alt+拖：整体平移选中 ------------------------------------------------
+
+func _try_begin_move(world_m: Vector2) -> void:
+	var rid: int = EditorApp.doc.pick_road(world_m, screen_px_to_m(10.0))
+	if rid < 0:
+		EditorApp.toast("Alt+拖：把鼠标放在一条路上再按 Alt 拖", "warn")
+		return
+	if not EditorApp.selection_roads().has(rid):
+		EditorApp.select_road(rid)          # 点的不是已选中的 → 只挪这一条
+	if EditorApp.begin_move_selection():
+		_moving = true
+		_move_start_m = world_m
+
+
+func _update_move(world_m: Vector2) -> void:
+	var d := world_m - _move_start_m
+	# ★ 吸附开时按"增量"取整：整体仍然对齐格点，且不会因为起点不在格上而跳一下
+	if snap_enabled:
+		d = Vector2(roundf(d.x / GRID_METERS) * GRID_METERS,
+			roundf(d.y / GRID_METERS) * GRID_METERS)
+	EditorApp.update_move_selection(d)
+
+
+func _finish_move() -> void:
+	if not _moving:
+		return
+	_moving = false
+	EditorApp.end_move_selection()
+
 
 # --- 全局快捷键（输入框有焦点时到不了这里）-------------------------------
 
@@ -271,6 +302,29 @@ func _handle_global_key(e: InputEventKey) -> bool:
 				else:
 					EditorApp.open_export_dialog()    # Ctrl+E = 导出为其他格式
 				return true
+			KEY_T:
+				if e.shift_pressed:
+					EditorApp.cycle_palette()         # Ctrl+Shift+T = 下一套配色
+					return true
+				return false
+			KEY_R:
+				EditorApp.rotate_selection(-90.0)     # Ctrl+R = 选中顺时针转 90°
+				return true
+			KEY_H:
+				if e.shift_pressed:
+					EditorApp.mirror_selection(true)  # Ctrl+Shift+H = 左右镜像
+					return true
+				return false
+			KEY_J:
+				if e.shift_pressed:
+					EditorApp.mirror_selection(false) # Ctrl+Shift+J = 上下镜像
+					return true
+				return false
+			KEY_D:
+				if e.shift_pressed:
+					EditorApp.toggle_dark()           # Ctrl+Shift+D = 浅色 / 夜间
+					return true
+				return false
 		return false
 	match e.keycode:
 		# F1 已提到 `_dispatch` 开头处理（不受输入框焦点影响），这里不再重复
@@ -282,6 +336,9 @@ func _handle_global_key(e: InputEventKey) -> bool:
 			return true
 		KEY_X:
 			toggle_snap()
+			return true
+		KEY_A:
+			toggle_angle_snap()
 			return true
 		KEY_ESCAPE:
 			if measuring:
@@ -310,7 +367,7 @@ func _draw() -> void:
 	var fine_w := 1.0 / cam.zoom.x     # 屏幕上线宽恒定
 	var bold_w := 2.0 / cam.zoom.x
 
-	draw_rect(Rect2(tl, br - tl), background_color)
+	draw_rect(Rect2(tl, br - tl), UITokens.SURFACE_0)
 
 	# ★ 层序：背景板 → 底图 → 网格线。底图自己不会画（BasemapLayer 只提供 draw_into），
 	#   所以必须在【本节点的 _draw 里】按位置调一次，才能保证它压在背景板之上、网格线之下。
@@ -324,6 +381,31 @@ func _draw() -> void:
 		_draw_axis(tl, br, base, true, cam.zoom.x, fine_w, bold_w)   # 竖线
 		_draw_axis(tl, br, base, false, cam.zoom.y, fine_w, bold_w)  # 横线
 		_draw_origin_axes(tl, br, bold_w)                            # 贯穿 X/Y 轴 + 原点十字
+
+	# ★ 空白关卡的第一句话（2026-12-05）：新用户打开编辑器最常见的状态就是"一片空白不知道干嘛"
+	if not Engine.is_editor_hint() and EditorApp.doc != null and EditorApp.doc.roads.is_empty():
+		_draw_empty_hint(cam_local)
+
+
+var _hint_font: Font = null
+
+## 空白提示：两行字，画在视口正中（世界坐标跟着相机走，所以永远在屏幕中间）
+func _draw_empty_hint(center: Vector2) -> void:
+	if _hint_font == null:
+		_hint_font = load(UITokens.FONT_MEDIUM)
+	var lines := [
+		"按住左键拖动，画第一条路",
+		"右键拖 = 框选 · A = 角度吸附 · F1 = 全部键位",
+	]
+	var y := center.y - 18.0
+	for i in lines.size():
+		var txt: String = lines[i]
+		var size := 22 if i == 0 else 15
+		var w := _hint_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+		var pos := Vector2(center.x - w * 0.5, y)
+		var col := UITokens.INK_2 if i == 0 else UITokens.INK_3
+		draw_string(_hint_font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+		y += 34.0 if i == 0 else 26.0
 
 ## 图层开关读取（B19）。★ 本脚本是 @tool：编辑器里打开 Main.tscn 时 EditorApp（autoload）那个节点
 ##   没有脚本实例，访问它的任何成员都会刷 "Invalid access ... Node (editor_app.gd)" → 编辑器里一律当全开。
@@ -349,13 +431,13 @@ func _show_basemap_layer() -> bool:
 func _draw_origin_axes(tl: Vector2, br: Vector2, bold_w: float) -> void:
 	var w := bold_w * 1.4
 	if tl.x <= 0.0 and br.x >= 0.0:
-		draw_line(Vector2(0, tl.y), Vector2(0, br.y), origin_color, w, true)
+		draw_line(Vector2(0, tl.y), Vector2(0, br.y), UITokens.GRID_AXIS, w, true)
 	if tl.y <= 0.0 and br.y >= 0.0:
-		draw_line(Vector2(tl.x, 0), Vector2(br.x, 0), origin_color, w, true)
+		draw_line(Vector2(tl.x, 0), Vector2(br.x, 0), UITokens.GRID_AXIS, w, true)
 	# 十字再加长一点，压在轴的交点上更醒目
 	var arm := origin_arm_px * 2.0
-	draw_line(Vector2(-arm, 0), Vector2(arm, 0), origin_color, w, true)
-	draw_line(Vector2(0, -arm), Vector2(0, arm), origin_color, w, true)
+	draw_line(Vector2(-arm, 0), Vector2(arm, 0), UITokens.GRID_AXIS, w, true)
+	draw_line(Vector2(0, -arm), Vector2(0, arm), UITokens.GRID_AXIS, w, true)
 ## 画一个方向的所有网格线；vertical=true 时沿 x 推进画竖线
 func _draw_axis(tl: Vector2, br: Vector2, base: float, vertical: bool,
 		zoom_c: float, fine_w: float, bold_w: float) -> void:
@@ -382,10 +464,10 @@ func _draw_axis(tl: Vector2, br: Vector2, base: float, vertical: bool,
 ## ⚠ 网格画在**路面之下**（RoadLayer 是子节点、后画），所以哪怕最黑的轴色也不会弄脏路面。
 func _grid_color_of(lv: int) -> Color:
 	if lv >= 2:
-		return bold_color
+		return UITokens.GRID_BOLD
 	if lv == 1:
-		return major_color
-	return line_color
+		return UITokens.GRID_MAJOR
+	return UITokens.GRID_FINE
 
 ## 这条线属于哪一级：取"能整除它的最大倍数"
 func _level_of(k: int) -> int:
@@ -510,7 +592,7 @@ func _basemap_node() -> Node:
 
 ## 把 to 相对 from 的方向锁到最近的 45° 倍数（0°/45°/90°…），长度保持不变（米）。
 ## ★ 只算"落点"，不碰任何已有数据。
-func snap_angle_45(from_m: Vector2, to_m: Vector2) -> Vector2:
+static func snap_angle_45(from_m: Vector2, to_m: Vector2) -> Vector2:
 	var v := to_m - from_m
 	if v.length() < 0.001:
 		return from_m
@@ -520,12 +602,27 @@ func snap_angle_45(from_m: Vector2, to_m: Vector2) -> Vector2:
 
 ## 拖动中的端点落点。
 ##   普通拖动 = 画路原来的规则（先磁吸已有节点，其次按"吸附"开关决定要不要吸格点）
+##   角度吸附开 = 在上面的基础上再把**方向**对齐到 15° 档（吸到已有节点时节点优先）
 ##   按住 Shift = 只锁角度（相对起点 0/45/90），不磁吸也不吸格点 —— 这样"锁水平"必定 y 相同。
 ##                代价：Shift 拖到已有节点上不会复用那个节点（要复用就别按 Shift）。
 func resolve_drag_point(from_m: Vector2, world_m: Vector2, lock_angle: bool, doc: Doc) -> Dictionary:
-	if not lock_angle:
-		return resolve_point(world_m, doc)
-	return {"pos": snap_angle_45(from_m, world_m), "node": -1}
+	if lock_angle:
+		return {"pos": snap_angle_45(from_m, world_m), "node": -1}
+	var p: Dictionary = resolve_point(world_m, doc)
+	if angle_snap and int(p["node"]) < 0:
+		p["pos"] = snap_angle_step(from_m, p["pos"], ANGLE_SNAP_STEP_DEG)
+	return p
+
+
+## 把 to 相对 from 的方向对齐到 step_deg 的整数倍，长度保持不变（米）。
+## ★ 只算"落点"，不碰任何已有数据（与 `snap_angle_45` 同口径，只是步长可传）。
+static func snap_angle_step(from_m: Vector2, to_m: Vector2, step_deg: float) -> Vector2:
+	var v := to_m - from_m
+	if v.length() < 0.001 or step_deg <= 0.0:
+		return to_m
+	var step := deg_to_rad(step_deg)
+	var ang := roundf(atan2(v.y, v.x) / step) * step
+	return from_m + Vector2(cos(ang), sin(ang)) * v.length()
 
 ## 世界坐标（x 东 / y 北）下 from→to 的方位角：0° = 正北，顺时针，0..360
 static func bearing_deg(from_m: Vector2, to_m: Vector2) -> float:
@@ -546,6 +643,15 @@ func start_measure() -> void:
 ## 公开入口：退出测量（**Esc 与左侧工具条按钮共用这一条**）
 func cancel_measure() -> void:
 	_cancel_measure()
+
+
+## 公开入口：切换角度吸附（**A 键与上下文条胶囊共用这一条**）
+func toggle_angle_snap() -> void:
+	angle_snap = not angle_snap
+	print("角度吸附：%s（%d° 一档；Shift 仍是 45°）" % [
+		"开" if angle_snap else "关", int(ANGLE_SNAP_STEP_DEG)])
+	if not Engine.is_editor_hint():                  # ★ 本文件是 @tool：碰 EditorApp 前必须挡一下
+		EditorApp.toast("角度吸附：%s" % ("开（%d° 一档）" % int(ANGLE_SNAP_STEP_DEG) if angle_snap else "关"), "info")
 
 
 ## 公开入口：切换格点吸附（**X 键与左侧工具条共用这一条**）
@@ -606,13 +712,13 @@ func _draw_measure(ci: CanvasItem) -> void:
 	if not measure_has_b:
 		# 还差第二个点：从 A 拉一条到"光标会落到的地方"的预览线
 		var pv: Vector2 = resolve_point(mouse_world_meters(), EditorApp.doc).pos
-		ci.draw_line(a_px, world_to_px(pv), Color(MEASURE_COLOR, 0.6), 1.0, true)
-		ci.draw_circle(a_px, 4.0, MEASURE_COLOR)
+		ci.draw_line(a_px, world_to_px(pv), Color(UITokens.c(MEASURE_TOKEN), 0.6), 1.0, true)
+		ci.draw_circle(a_px, 4.0, UITokens.c(MEASURE_TOKEN))
 		return
 	var b_px := world_to_px(measure_b_m)
-	ci.draw_line(a_px, b_px, MEASURE_COLOR, 1.5, true)
-	ci.draw_circle(a_px, 4.0, MEASURE_COLOR)
-	ci.draw_circle(b_px, 4.0, MEASURE_COLOR)
+	ci.draw_line(a_px, b_px, UITokens.c(MEASURE_TOKEN), 1.5, true)
+	ci.draw_circle(a_px, 4.0, UITokens.c(MEASURE_TOKEN))
+	ci.draw_circle(b_px, 4.0, UITokens.c(MEASURE_TOKEN))
 	var mid := (a_px + b_px) * 0.5
 	var txt := "%.2f m  方位角 %.1f°" % [
 		measure_a_m.distance_to(measure_b_m), bearing_deg(measure_a_m, measure_b_m)]

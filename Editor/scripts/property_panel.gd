@@ -68,6 +68,9 @@ func _ready() -> void:
 	EditorApp.content_changed.connect(_on_content_changed)   # ★ B4：级联删除后别停在已删对象上
 	# ★ 能力级切换会改变面板内容（专业模式多「专业配时」入口）→ 延后重建
 	EditorApp.edition_changed.connect(func(_level: int) -> void: _refresh_later())
+	# ★ 换配色：面板里有一批写死颜色的控件（橙字小节提示、冲突红字、曲线预览…），
+	#   它们只在**重建**时取色，所以配色一变就整屏重建一次（指纹不变也要重建）。
+	ThemeBus.changed.connect(func(_id: String) -> void: _refresh_later())
 	_rebuild()
 
 ## 内容变了（来源见 EditorApp.content_changed 的注释）：指纹没变就什么都不做
@@ -186,6 +189,13 @@ func _fingerprint_of(target: Dictionary) -> String:
 		return "%s|%d|%s|%s|%s" % [kind, int(target["id"]),
 			",".join(PackedStringArray(ids)), ",".join(PackedStringArray(fac)),
 			",".join(PackedStringArray(buses))]
+	if kind == "road":
+		# ★ 道路属性（名称 / 优先级）来自专业档：撤销回来 / 别处改过要重建，
+		#   否则输入框里还留着旧值（正在输入时不会触发重建 —— 指纹只在"内容变了"时比较）。
+		var rid := int(target["id"])
+		return "road|%d|%s|%d" % [rid,
+			SumoNetModel.road_name(EditorApp.profile, rid),
+			SumoNetModel.road_priority(EditorApp.profile, rid)]
 	if kind != "junction":
 		return "%s|%d" % [kind, int(target["id"])]
 	# 路口面板会列"该路口连接"和相位摘要（摘要里全是 turn id）→ 这个节点的 turn 集合变了就必须重建
@@ -276,6 +286,16 @@ func _build_road(rid: int) -> void:
 		b.custom_minimum_size.x = 0
 		presets.add_child(b)
 	_add_row("模板", presets)
+	# ★ 道路属性（2026-12-05）：名称 + 优先级。数据在 SUMO 专业档（overrides.roads），
+	#   不进冻结的 .spmap；导出时写进 net.xml 的 <edge name / priority>，并把 priority
+	#   塞进中间 xodr 让 netconvert 自己算让行规则。
+	_section("道路属性")
+	_add_row("名称", _road_name_edit(rid))
+	_add_row("优先级", _road_priority_spin(rid))
+	_add_row("", _wrapped("名称会写进 net.xml（SUMO GUI 里显示）。优先级也会写进 net.xml 的 edge，"
+		+ "但 netconvert 已经算好的让行规则不会因此改变 —— 要改谁让谁，请用「路口控制方式」或改成信号路口。"))
+
+
 	_section("车道与限速")
 	_add_row("正向车道数", _spin(float(t.lanes_fwd), 1, 4, 1,
 		func(v): _apply(rid, "lanes_fwd", int(v))))
@@ -325,6 +345,35 @@ func _build_road(rid: int) -> void:
 	wbtns.add_child(bb)
 	_add_row("进口拓宽", wrow)
 	_add_row("", _wrapped("拆两段，只加宽靠路口那段；加完自动选中近段。"))
+
+## 道路名称输入框（一次输入 = 一步撤销）
+func _road_name_edit(rid: int) -> LineEdit:
+	var edit := LineEdit.new()
+	edit.text = SumoNetModel.road_name(EditorApp.profile, rid)
+	edit.placeholder_text = "如「中山路」"
+	edit.tooltip_text = "道路名称（SUMO: edge name）。导出后 SUMO GUI 里显示的就是它"
+	edit.text_changed.connect(func(t: String) -> void:
+		EditorApp.begin_edit("road:%d:name" % rid)
+		if SumoNetModel.set_road_field(EditorApp.profile, rid, "name", t.strip_edges()):
+			EditorApp.profile.touch()
+		EditorApp.end_edit())
+	return edit
+
+
+## 道路优先级（0 = 不覆盖）
+func _road_priority_spin(rid: int) -> SpinBox:
+	var sp := SpinBox.new()
+	sp.min_value = 0
+	sp.max_value = float(SumoNetModel.PRIORITY_MAX)
+	sp.step = 1.0
+	sp.value = float(SumoNetModel.road_priority(EditorApp.profile, rid))
+	sp.tooltip_text = "0 = 不覆盖。写进 net.xml 的 edge priority（1~20）；不改变已算好的让行规则"
+	sp.value_changed.connect(func(v: float) -> void:
+		EditorApp.begin_edit("road:%d:priority" % rid)
+		if SumoNetModel.set_road_field(EditorApp.profile, rid, "priority", int(v)):
+			EditorApp.profile.touch()
+		EditorApp.end_edit())
+	return sp
 
 func _widen(rid: int, at_node: int, dist_m: float) -> void:
 	# ★ 不用 _btn：widen_approach 内部自己包 begin/end（它要把"重推相位"也算进同一步撤销）

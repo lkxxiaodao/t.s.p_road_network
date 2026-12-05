@@ -75,6 +75,11 @@ func handle(event: InputEvent, world_m: Vector2, canvas: GridCanvas, doc: Doc) -
 			var np := Vector2.ZERO
 			if event is InputEventMouseMotion and event.shift_pressed and drag_isolated:
 				np = canvas.snap_angle_45(drag_ref_m, world_m)
+			elif canvas.angle_snap:
+				# ★ 角度吸附（2026-12-05）：以这条路另一端为基准按 15° 档对齐方向。
+				#   不限孤立端点 —— 拖共同端点时是"整条路绕另一端转"，方向对齐仍然成立；
+				#   长度照旧跟着光标走（要精确长度看画布上的读数）。
+				np = canvas.snap_angle_step(drag_ref_m, world_m, GridCanvas.ANGLE_SNAP_STEP_DEG)
 			else:
 				np = canvas.snap_m(world_m)
 			doc.move_node(drag_node_id, np)

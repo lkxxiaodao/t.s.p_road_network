@@ -20,6 +20,7 @@ var _crumb_label: Label
 var _toggles: HBoxContainer
 var _grid: Node = null
 var _pill_snap: Button
+var _pill_angle: Button
 var _pill_uturn: Button
 var _pill_cross: Button
 var _asset_label: Label
@@ -75,11 +76,8 @@ func _build() -> void:
 	_mode_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	h.add_child(_mode_label)
 
-	var div := ColorRect.new()
-	div.color = UITokens.SURFACE_3
-	div.custom_minimum_size = Vector2(1, 18)
+	var div := ThemedLine.make("surface_3", Vector2(1, 18))
 	div.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	div.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	h.add_child(div)
 
 	_crumb_label = Label.new()
@@ -97,6 +95,11 @@ func _build() -> void:
 	_pill_snap.tooltip_text = "格点吸附（X）"
 	_pill_snap.pressed.connect(_on_snap)
 	_toggles.add_child(_pill_snap)
+
+	_pill_angle = Clay.pill("角吸附", false)
+	_pill_angle.tooltip_text = "角度吸附（A）：画路/拖端点时按 15° 一档对齐方向；Shift 仍是 45°"
+	_pill_angle.pressed.connect(_on_angle)
+	_toggles.add_child(_pill_angle)
 
 	_pill_uturn = Clay.pill("含掉头", false)
 	_pill_uturn.tooltip_text = "生成连接时是否包含掉头（与属性面板同一开关）"
@@ -156,6 +159,7 @@ func _on_mode_changed(kind: int) -> void:
 	var is_conn := kind == EditorMode.Kind.CONNECT
 	var is_deco := kind == EditorMode.Kind.DECO
 	_pill_snap.visible = is_road
+	_pill_angle.visible = is_road
 	_pill_uturn.visible = is_conn
 	_pill_cross.visible = is_conn
 	_asset_label.visible = is_deco
@@ -165,6 +169,8 @@ func _on_mode_changed(kind: int) -> void:
 func _sync_pills() -> void:
 	if _grid != null and _pill_snap != null:
 		_pill_snap.set_pressed_no_signal(bool(_grid.snap_enabled))
+	if _grid != null and _pill_angle != null:
+		_pill_angle.set_pressed_no_signal(bool(_grid.angle_snap))
 	if _pill_uturn != null:
 		_pill_uturn.set_pressed_no_signal(bool(EditorApp.include_uturn))
 	if _pill_cross != null:
@@ -174,6 +180,11 @@ func _sync_pills() -> void:
 func _on_snap() -> void:
 	if _grid != null:
 		_grid.toggle_snap()          # 与 X 键、左栏"吸"共用同一函数
+
+
+func _on_angle() -> void:
+	if _grid != null:
+		_grid.toggle_angle_snap()   # 与 A 键共用同一函数
 
 
 func _on_uturn() -> void:

@@ -82,12 +82,19 @@ static func btn_ghost(text: String) -> Button:
 	return btn(text, "ghost")
 
 
-## 图标按钮（40×40 或 32×32 圆底）。没有图标素材时先用文字占位（"道""连""车"…）
-static func icon_btn(label: String, box: int = 36) -> Button:
+## 图标按钮（圆底）。`icon` 传矢量图标（`UIIcons.road()` 等）；不传就退回文字占位。
+## ★ 图标本身画成**白色**，颜色由主题的 `icon_*_color` 乘出来 —— 换配色自动跟随。
+static func icon_btn(label: String, box: int = 36, icon: Texture2D = null) -> Button:
 	var b := Button.new()
-	b.text = label
 	b.theme_type_variation = "IconButton"
 	b.custom_minimum_size = Vector2(box, box)
+	if icon != null:
+		b.icon = icon
+		b.text = ""
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER    # ★ 没有文字时把图标居中
+		b.expand_icon = false
+	else:
+		b.text = label
 	return _press_feedback(b)
 
 

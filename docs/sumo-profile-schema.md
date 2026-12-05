@@ -54,7 +54,7 @@
   "bike_flows":    [ /* 自行车需求 */ ],
   "additional":    [ /* 检测器 / 公交站 / 停车场 */ ],
   "bus_lines":     [ /* 公交线路（路线 + 发车间隔 + 停靠站） */ ],
-  "overrides":     { "junctions": [], "lanes": [], "connections": [] },
+  "overrides":     { "junctions": [], "lanes": [], "connections": [], "roads": [] },
   "netconvert":    { "no_turnarounds": true }
 }
 ```
@@ -319,6 +319,9 @@
 | `connections[]` | `turn` | 转向 id |
 | | `access` | `bus`（仅公交）/ `none`（禁止机动车通行） |
 | | `speed` | 限速覆盖（m/s，>0 才写） |
+| `roads[]` | `road` | **道路 id**（`lanes[].road`，★ 不参与 `renumber()`，存盘前后同一个数） |
+| | `name` | 道路名称 → `<edge name>`（SUMO GUI 里显示；画布上也会标） |
+| | `priority` | 道路优先级（1~20）→ `<edge priority>`。★ 见下方「优先级到底管不管用」 |
 
 **写进 net.xml 的样子**
 
@@ -329,6 +332,17 @@
 | `lanes[].speed` / `width` | `<lane speed>` / `<lane width>` | 原样写，不换算 |
 | `connections[].access` | `<connection allow>`（`none` → `allow="pedestrian"`） | **绝不删 `<connection>`**：删了 SUMO 段错误退出 |
 | `connections[].speed` | `<connection speed>` | |
+| `roads[].name` | `<edge name>` | 一条路有正反两条单向 edge，两条都写 |
+| `roads[].priority` | `<edge priority>` | 同上；**不改变**已算好的让行规则 |
+
+**优先级到底管不管用（2026-12-05 实测，SUMO 1.28）**
+
+- 写进 `net.xml` 的 `<edge priority>` 是标准位置，SUMO GUI / 路由权重 / 统计都读得到它；
+- 但 **netconvert 不会因为它重算 `<junction><request>` 让行表** —— 改 net.xml 是"事后改"，
+  那张表在生成 net.xml 时就定死了；把 priority 写进中间 `.xodr` 的 `<road priority>` 也**不被采纳**
+  （`qa/qa_road_attrs.tscn` 里有对照断言：无信号路口的 request 表一条都不变）；
+- 所以：**要改"谁让谁"，请用 `junctions[].type`（路口控制方式）或把节点改成信号路口**；
+  `roads[].priority` 的定位是"标注这条路的重要程度"，不是通行权开关。
 
 ### 5.7 `netconvert`（S4，2026-11-06 落地）
 

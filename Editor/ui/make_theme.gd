@@ -14,7 +14,9 @@ const OUT_PATH := "res://ui/editor_theme.tres"
 
 
 func _initialize() -> void:
-	var t: Theme = UIThemeBuilder.build()
+	# ★ baked=true：用 res://ui/tex/*.png 那套烘好的贴图（可被 ResourceSaver 存进 .tres）。
+	#   运行期换配色走的是 ClayTex 运行时生成的图，不经过这个文件。
+	var t: Theme = UIThemeBuilder.build(true)
 	var err: int = ResourceSaver.save(t, OUT_PATH)
 	if err != OK:
 		print("[make_theme] 失败 err=%d" % err)

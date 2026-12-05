@@ -27,7 +27,8 @@ func _ready() -> void:
 	exclusive = true
 	min_size = Vector2i(780, 640)
 	size = Vector2i(780, 680)
-	theme = load("res://ui/editor_theme.tres")
+	# ★ 不再 load 烘好的 .tres：主题是运行时按配色生成的，交给 ThemeBus 挂当前这套
+	ThemeBus.attach_window(self)
 	EditorApp.prep_window(self)
 	_build()
 	close_requested.connect(func() -> void: EditorApp._close_dialog(self))

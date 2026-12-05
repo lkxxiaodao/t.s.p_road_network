@@ -49,9 +49,7 @@ func _build() -> void:
 	add_child(bg)
 
 	# 上沿发丝线：状态栏压在画布下沿，需要一道分界
-	var line := ColorRect.new()
-	line.color = UITokens.SURFACE_3
-	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var line := ThemedLine.make("surface_3")
 	line.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	line.offset_top = 0
 	line.offset_bottom = 1

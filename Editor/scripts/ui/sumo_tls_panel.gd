@@ -24,12 +24,14 @@ const CELL_W := 44
 const ROW_W := 72
 const CELL_H := 28
 
-const C_GREEN := Color("#4FA96B")
-const C_GREEN_SOFT := Color("#A9D3B4")
-const C_AMBER := Color("#E8A93C")
-const C_RED := Color("#8C4A44")
-const C_OFF := Color("#9AA0A6")
-const C_TEXT_DARK := Color("#20301F")
+## 灯态格子的底色 / 字色。★ 读令牌：换配色后矩阵要跟着变（浅色底上原来那套深绿深红正好，
+## 深色底上就得反过来）。
+static func c_green() -> Color: return UITokens.GREEN_500
+static func c_green_soft() -> Color: return UITokens.TLS_G_SOFT
+static func c_amber() -> Color: return UITokens.AMBER_500
+static func c_red() -> Color: return UITokens.TLS_R
+static func c_off() -> Color: return UITokens.TLS_OFF
+static func c_text_dark() -> Color: return UITokens.INK_1
 
 var node_id: int = -1
 
@@ -587,21 +589,21 @@ func _basic_stages() -> Array:
 # ============================================================
 
 func _paint_cell(b: Button, state: String) -> void:
-	var bg := C_RED
-	var fg := Color.WHITE
+	var bg := c_red()
+	var fg := UITokens.ON_BRAND
 	match state:
 		"G":
-			bg = C_GREEN
+			bg = c_green()
 		"g":
-			bg = C_GREEN_SOFT
-			fg = C_TEXT_DARK
+			bg = c_green_soft()
+			fg = c_text_dark()
 		"y":
-			bg = C_AMBER
-			fg = C_TEXT_DARK
+			bg = c_amber()
+			fg = c_text_dark()
 		"o":
-			bg = C_OFF
+			bg = c_off()
 		_:
-			bg = C_RED
+			bg = c_red()
 	for name in ["normal", "hover", "pressed", "focus"]:
 		var sb := StyleBoxFlat.new()
 		sb.bg_color = bg.lightened(0.08) if name == "hover" else bg

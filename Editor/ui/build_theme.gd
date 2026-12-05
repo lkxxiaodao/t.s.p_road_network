@@ -15,8 +15,21 @@ extends RefCounted
 const REGULAR := UITokens.FONT_REGULAR
 const MEDIUM := UITokens.FONT_MEDIUM
 
+## `true` = 用 `res://ui/tex/*.png` 那套**烘好的**贴图（只给 `ui/make_theme.gd` 落盘 `.tres` 用）；
+## `false`（默认）= 用 `ClayTex` 按当前配色**运行时生成**的贴图。
+## ★ 为什么留两条路：`.tres` 是给编辑器里预览 / 启动兜底用的产物，它必须能被 `ResourceSaver` 存下来；
+##   运行期换配色则必须用内存里的图。两条路的**形状参数完全一样**（同一份 `_spec` 表）。
+static var _baked := false
 
-static func build() -> Theme:
+## 最近一次 `build()` 的结果。子窗口（导出框、车型库、内置对话框）要显式挂主题时取它，
+## ★ 别再去 `load("res://ui/editor_theme.tres")` —— 那是烘好的旧配色，切了配色就对不上。
+static var _last: Theme = null
+
+
+static func build(baked: bool = false) -> Theme:
+	_baked = baked
+	if not baked:
+		ClayTex.ensure(UITokens.palette_id)
 	var t := Theme.new()
 	t.default_font = load(REGULAR)
 	t.default_font_size = UITokens.T_BODY
@@ -36,7 +49,15 @@ static func build() -> Theme:
 	_build_misc(t)
 	_build_menubutton(t)
 	_build_icons(t)
+	_last = t
 	return t
+
+
+## 当前生效的主题（还没 build 过就现 build 一份默认配色的）。
+static func current() -> Theme:
+	if _last == null:
+		return build()
+	return _last
 
 
 # ============================================================
@@ -86,9 +107,14 @@ static func _sb(bg: Color, r: int,
 ## 看起来只有"一点点边"，粘土感全无；改 80 画布后才有真正的离地阴影。
 ##
 ## `expand_margin = 14` 让投影画到控件 rect 外面（纯绘制，不影响布局）。
+##
+## ★ 贴图来源分两条（见 `_baked`）：运行时走 `ClayTex`（随配色变），落盘 `.tres` 时走烘好的 PNG。
 static func _tex(name: String, margins: Vector4) -> StyleBoxTexture:
 	var s := StyleBoxTexture.new()
-	s.texture = load("res://ui/tex/%s.png" % name)
+	if _baked:
+		s.texture = load("res://ui/tex/%s.png" % name)
+	else:
+		s.texture = ClayTex.tex(name)
 	s.texture_margin_left = 36
 	s.texture_margin_top = 36
 	s.texture_margin_right = 36
@@ -238,10 +264,10 @@ static func _build_buttons(t: Theme) -> void:
 	t.set_stylebox("pressed", "PrimaryButton", _tex("clay_orange_pressed", pri_m))
 	t.set_stylebox("disabled", "PrimaryButton", _tex("clay_disabled", pri_m))
 	t.set_stylebox("focus", "PrimaryButton", _tex("clay_focus", Vector4(0, 0, 0, 0)))
-	t.set_color("font_color", "PrimaryButton", Color.WHITE)
-	t.set_color("font_hover_color", "PrimaryButton", Color.WHITE)
-	t.set_color("font_pressed_color", "PrimaryButton", Color.WHITE)
-	t.set_color("font_focus_color", "PrimaryButton", Color.WHITE)
+	t.set_color("font_color", "PrimaryButton", UITokens.ON_BRAND)
+	t.set_color("font_hover_color", "PrimaryButton", UITokens.ON_BRAND)
+	t.set_color("font_pressed_color", "PrimaryButton", UITokens.ON_BRAND)
+	t.set_color("font_focus_color", "PrimaryButton", UITokens.ON_BRAND)
 	t.set_color("font_disabled_color", "PrimaryButton", UITokens.INK_3)
 	t.set_font("font", "PrimaryButton", load(MEDIUM))
 	t.set_font_size("font_size", "PrimaryButton", UITokens.T_BODY)
@@ -293,7 +319,7 @@ static func _build_buttons(t: Theme) -> void:
 	t.set_stylebox("focus", "IconButton", _sb(Color(0, 0, 0, 0), UITokens.R_PILL,
 		UITokens.ORANGE_500, UITokens.FOCUS_W, Vector4(0, 0, 0, 0), Color(0, 0, 0, 0), 0,
 		Vector2i.ZERO, UITokens.FOCUS_EXPAND))
-	t.set_constant("icon_max_width", "IconButton", 20)
+	t.set_constant("icon_max_width", "IconButton", 30)   # ★ 2026-12-05：工具条换成矢量图标，20 太小
 
 	# ★ 工具条的 4 个模式按钮（P4-2）：按下态**透明** —— 橙底由前面那块滑动的 `ModeGlider` 提供，
 	#   按钮自己再铺一层就会把滑块盖住、也就"滑"不起来了。测/吸仍用 IconButton（它们的按下态就是要自己亮）。
@@ -574,10 +600,10 @@ static func _build_popups(t: Theme) -> void:
 	t.set_constant("item_start_padding", "PopupMenu", UITokens.S3)
 	t.set_constant("item_end_padding", "PopupMenu", UITokens.S3)
 
-	# Tooltip：深底白字（浅色 UI 上对比更强）
-	t.set_stylebox("panel", "TooltipPanel", _sb(UITokens.INK_1, UITokens.R_SM,
+	# Tooltip：浅色 UI 用深底白字，深色 UI 反过来（否则深底上再压一层深色，等于看不见）
+	t.set_stylebox("panel", "TooltipPanel", _sb(UITokens.TOOLTIP_BG, UITokens.R_SM,
 		Color(0, 0, 0, 0), 0, Vector4(UITokens.S2, 4, UITokens.S2, 4)))
-	t.set_color("font_color", "TooltipLabel", Color(1, 1, 1, 0.95))
+	t.set_color("font_color", "TooltipLabel", UITokens.TOOLTIP_FG)
 	t.set_font("font", "TooltipLabel", load(REGULAR))
 	t.set_font_size("font_size", "TooltipLabel", UITokens.T_CAP)
 
@@ -634,17 +660,20 @@ static func _build_tabs(t: Theme) -> void:
 # ============================================================
 
 static func _build_dialogs(t: Theme) -> void:
+	# ★★ 窗口 / 对话框**一律不许带 StyleBoxFlat 投影**（2026-12-05 修的"弹窗四角脏阴影"）：
+	#   ① `StyleBoxFlat` 的 shadow 是**硬边圆角矩形**，不是模糊投影；
+	#   ② 窗口的绘制被裁在自身矩形内，投影画不出矩形外，只会**把圆角外面的四个角填成深色三角**；
+	#   ③ 就算画得出去，硬边阴影在圆角处也会变成一圈脏边。
+	#   要"离地感"就自己在外层留 14 px 透明边 + 里面垫一张 `clay_panel`（软投影烘在图里），
+	#   见 `export_dialog.gd` 的 `_build()`。内置对话框（AcceptDialog / FileDialog）改不了结构，
+	#   就只留 1px 描边 —— 干净比假阴影重要。
+	var dlg_m := Vector4(UITokens.S5, UITokens.S5, UITokens.S5, UITokens.S5)
 	t.set_stylebox("panel", "AcceptDialog", _sb(UITokens.SURFACE_1, UITokens.R_XL,
-		UITokens.SURFACE_3, UITokens.BORDER_W,
-		Vector4(UITokens.S5, UITokens.S5, UITokens.S5, UITokens.S5),
-		UITokens.SHADOW_REST, 16, Vector2i(0, 6)))
+		UITokens.SURFACE_3, UITokens.BORDER_W, dlg_m))
 	t.set_stylebox("embedded_border", "Window", _sb(UITokens.SURFACE_1, UITokens.R_XL,
-		UITokens.SURFACE_3, UITokens.BORDER_W,
-		Vector4(UITokens.S5, UITokens.S5, UITokens.S5, UITokens.S5),
-		UITokens.SHADOW_REST, 16, Vector2i(0, 6)))
+		UITokens.SURFACE_3, UITokens.BORDER_W, dlg_m))
 	t.set_stylebox("embedded_unfocused_border", "Window", _sb(UITokens.SURFACE_1, UITokens.R_XL,
-		UITokens.SURFACE_3, UITokens.BORDER_W,
-		Vector4(UITokens.S5, UITokens.S5, UITokens.S5, UITokens.S5)))
+		UITokens.SURFACE_3, UITokens.BORDER_W, dlg_m))
 	t.set_font("title_font", "Window", load(MEDIUM))
 	t.set_font_size("title_font_size", "Window", UITokens.T_TITLE)
 	t.set_color("title_color", "Window", UITokens.INK_1)

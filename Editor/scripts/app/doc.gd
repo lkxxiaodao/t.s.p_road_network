@@ -1264,6 +1264,27 @@ func move_node(node_id: int, pos_m: Vector2) -> void:
 			n.y = pos_m.y
 			return
 
+## 对一组节点做仿射变换（平移 / 旋转 / 镜像）。`fn`: Vector2(米) → Vector2(米)。
+## ★ 只动坐标：车道是"两端节点 + 横断面模板"算出来的，所以长度会自动跟着重算；
+##   转向（turn）与相位引用的是**车道 id**，一个都不用改。
+## ★ 不做节点合并：变换后若与别的节点重合，由用户自己拖一下合并（免得"顺手"改掉拓扑）。
+func transform_nodes(node_ids: Array, fn: Callable) -> void:
+	var touched := false
+	for n in nodes:
+		if node_ids.has(int(n.id)):
+			var p: Vector2 = fn.call(Vector2(float(n.x), float(n.y)))
+			n.x = p.x
+			n.y = p.y
+			touched = true
+	if not touched:
+		return
+	for r in roads:
+		if node_ids.has(int(r.a_node)) or node_ids.has(int(r.b_node)):
+			refresh_road_lengths(int(r.road_id))
+	dirty = true
+	recompute_node_types()
+
+
 ## 重算某条 road 全部 lane 的 length（节点被拖动后调用）
 func refresh_road_lengths(road_id: int) -> void:
 	var road := find_road(road_id)

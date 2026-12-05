@@ -15,12 +15,14 @@ const WIDTH := 360.0             ## 胶囊宽度（文字自动换行，不随�
 const LIFETIME_SEC := 3.0        ## 停留时长
 const MAX_STACK := 4
 
-const KIND_COLOR := {
-	"info": UITokens.BLUE_500,
-	"ok": UITokens.GREEN_500,
-	"warn": UITokens.AMBER_500,
-	"error": UITokens.RED_500,
-}
+## 提示点颜色。★ 不能写成 `const` 字典 —— 颜色现在是随配色变的静态变量，
+## 常量表达式里引用不到；用函数按需取。
+static func kind_color(kind: String) -> Color:
+	match kind:
+		"ok": return UITokens.GREEN_500
+		"warn": return UITokens.AMBER_500
+		"error": return UITokens.RED_500
+	return UITokens.BLUE_500
 
 var _stack: VBoxContainer
 var _items: Array = []            ## [{node: Control, born: float}]
@@ -71,7 +73,7 @@ func push(text: String, kind: String = "info") -> void:
 	dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dot.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	dot.add_theme_font_size_override("font_size", UITokens.T_BODY)
-	dot.add_theme_color_override("font_color", KIND_COLOR.get(kind, KIND_COLOR["info"]))
+	dot.add_theme_color_override("font_color", kind_color(kind))
 	row.add_child(dot)
 
 	var lab := Label.new()

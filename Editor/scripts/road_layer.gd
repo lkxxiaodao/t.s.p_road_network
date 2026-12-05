@@ -18,13 +18,14 @@ class_name RoadLayer
 ##   尺寸交给 `ArrowAssets.fit()`（按实测长宽比 + 车道宽封顶）。
 ##   **纵向位置不再用屏幕像素**（原来的 ARROW_BACKOFF_PX 已删）——改由停止线推出来，
 ##   见 `RoadMarks.arrow_tip_offset_m()` / `ARROW_TO_STOP_GAP_M`。
-const ARROW_COLOR := Color("#F7F3EC")
+## 导向箭头 / 标线颜色一律读令牌（`ARROW` / `MARK_WHITE` / `MARK_YELLOW`），换配色时跟着走。
+const ARROW_TOKEN := "arrow"
 const ARROW_ZOOM_SOFT_LO := 0.5   ## 缩到比这更远，箭头才开始跟着变小（下限制约）
 const ARROW_ZOOM_SOFT_HI := 3.0   ## 放到比这更大，箭头才开始跟着变大（上限制约）
 const ARROW_KIND_ORDER := ["Straight", "Left", "Right", "UTurn"]   ## 组合顺序：直→左→右→掉头（固定）
 ## ★ 专业配时矩阵的"当前行"高亮色。刻意用蓝：橙（SEL_RING）已经是"选中"，
 ##   两种高亮必须能同时出现且分得开（技术方案06 §6.3）。
-const SUMO_LINK_HILITE := Color("#3B7DD8")
+const SUMO_LINK_HILITE_TOKEN := "blue_500"
 ## 箭头横向基准的【降级链】（2026-10-23 老板定）：
 ##   有人行道 → 人行道外缘；没有 → 非机动车道；再没有 → 公交专用道；都没有 → 机动车道。
 ## ★ 显式写出，不靠 Doc.lane_lat_rank 的隐式递增顺序：那个顺序一旦将来被调整，
@@ -65,13 +66,21 @@ static func _struct_sig(doc: Doc) -> String:
 		doc.next_lane_id, doc.next_road_id, doc.turns.size(), doc.next_turn_id,
 		doc.islands.size(), doc.next_island_id]
 
-## 坐标签名（O(节点)）：Σx, Σy, Σx·i, Σy·i 两次矩 —— 只要有一个节点被拖动就变。
+## 坐标签名（O(节点)）：Σx, Σy, Σx·i, Σy·i 两次矩 + **一个位置哈希**。
 ## ★ 它只在 _draw() / pick_* 的入口算一次（_sync_index），不进访问器 —— 否则就变成 O(车道×节点)。
+##
+## ★★ 为什么要有那个哈希（2026-12-05 修的"镜像后画面不更新"）：
+##   整体变换是**关于选中中心做反射**，而反射会让 Σx / Σy **恒等不变**
+##   （Σ(2c-x) = 2Nc - Σx = Σx，因为 c 就是均值）；矩项 Σx·i 也可能刚好抵消
+##   （例：直角弯模板的垂直镜像，Σy·i 前后都是 240）。于是签名"没变" → 不重绘，
+##   表现就是"镜像后画面不动，再画一条路才更新"（画路会改结构签名，顺带把它救回来）。
+##   哈希对每个节点的位置做不对称累加：任何坐标变化（含镜像 / 旋转 / 平移）都必然改变它。
 static func _pos_sig(doc: Doc) -> String:
 	var sx := 0.0
 	var sy := 0.0
 	var wx := 0.0
 	var wy := 0.0
+	var h: int = 17
 	for i in doc.nodes.size():
 		var n: Dictionary = doc.nodes[i]
 		var x := float(n.x)
@@ -80,6 +89,7 @@ static func _pos_sig(doc: Doc) -> String:
 		sy += y
 		wx += x * float(i + 1)
 		wy += y * float(i + 1)
+		h = (h * 31 + hash(Vector2(x, y))) & 0x7FFFFFFF
 	# ★ 安全岛的 x/y/capacity 也是"坐标"（N6b）：在面板里改容量/挪位置必须立刻重画。
 	#   放进 _pos_sig 而不是 _struct_sig —— 改值不该触发索引重建。
 	# ★ 容量必须进【求和】项，不能只靠 x·cap 的矩项：岛常在原点（x=y=0），矩项恒为 0。
@@ -91,7 +101,8 @@ static func _pos_sig(doc: Doc) -> String:
 		sy += iy
 		wx += ix * (ic + 1.0) + ic          # +ic 保证原点上的岛改容量也能被看见
 		wy += iy * (ic + 1.0)
-	return "%.3f/%.3f/%.3f/%.3f" % [sx, sy, wx, wy]
+		h = (h * 31 + hash(Vector3(ix, iy, ic))) & 0x7FFFFFFF
+	return "%d|%.3f/%.3f/%.3f/%.3f" % [h, sx, sy, wx, wy]
 
 ## 每帧（_process）/ 每次点选入口调一次：结构变了重建全部，只是节点动了只重建坐标表。
 ## 返回 true = 索引变了（结构或坐标）——调用方据此决定要不要重画。
@@ -217,7 +228,7 @@ func _process(_delta: float) -> void:
 func _view_sig() -> String:
 	var rm: RoadMode = EditorApp.road_mode
 	var drag_nid: int = rm.drag_node_id if rm != null else -1
-	var s := "%d|%d|%d|%d|%d|%d|%d%d%d|%d|%d|%d|%d|%s|%d" % [
+	var s := "%d|%d|%d|%d|%d|%d|%d%d%d|%d|%d|%d|%d|%s|%d|%d" % [
 		EditorApp.selected_road, EditorApp.selected_turn, EditorApp.selected_junction,
 		EditorApp.selected_deco, EditorApp.mode, EditorApp.pending_src_lane,
 		int(EditorApp.show_lanes), int(EditorApp.show_turns),
@@ -227,7 +238,9 @@ func _view_sig() -> String:
 		# ★ 设施图标：选中态 + 专业档 revision 都要进签名。
 		#   用 revision（而不是 additional.size()）—— 改 pos / 长度 / 线路名同样要重绘。
 		EditorApp.selected_facility,
-		EditorApp.profile.revision]
+		EditorApp.profile.revision,
+		# ★ 配色版本号：换配色后所有路面/连接/标线颜色都变了，必须整层重画
+		UITokens.revision]
 	if rm == null:
 		return s
 	if rm.curving:
@@ -258,6 +271,7 @@ func _draw() -> void:
 		_draw_turns(doc)
 	if EditorApp.show_annotations:
 		_draw_lane_arrows(doc)
+		_draw_road_names(doc)
 	_draw_facilities(doc)      # ★ S3 检测设施：画在最上层（小图标，压在标线上才看得见）
 
 	var rm: RoadMode = EditorApp.road_mode
@@ -299,6 +313,14 @@ func _draw() -> void:
 		draw_line(p0, p1, Color(UITokens.SEL_RING, 0.75), 3.0, true)
 		_draw_snap_dot(p0, rm.start_node)
 		_draw_snap_dot(p1, rm.end_node)
+		_draw_readout(rm.start_m, rm.end_m)
+	elif rm.drag_node_id >= 0 and sel >= 0:
+		# ★ 拖端点改形时也报"这条路现在多长 / 朝哪"（2026-12-05）
+		var dr := _road_of(doc, sel)
+		if not dr.is_empty():
+			var other: int = int(dr.b_node) if int(dr.a_node) == rm.drag_node_id else int(dr.a_node)
+			if other != rm.drag_node_id:
+				_draw_readout(_node_pos(doc, other), _node_pos(doc, rm.drag_node_id))
 
 	# 节点（★ 标注层：与进口箭头同一个开关）
 	# ★ 奶油底上"白圆"会直接消失 —— 必须配深色描边，白心才立得住
@@ -434,7 +456,7 @@ func _draw_lane_dividers(doc: Doc) -> void:
 			# ★ 整体向道路中心线内收固定像素：所有分界线收同一个量 → 相互间距仍是 1 个车道宽
 			var inward := mid.normalized() * -RoadMarks.MARK_PULL_IN_PX
 			RoadMarks.dashed(self, seg[0] + mid + inward, seg[1] + mid + inward,
-				RoadMarks.W_DIVIDER, RoadMarks.C_WHITE, zoom)
+				RoadMarks.W_DIVIDER, RoadMarks.c_white(), zoom)
 
 ## 车行道边缘线（GB 5768.3 §4.2）：白实线 0.2 m，画在**机动车道组的外缘**。
 ## ★ 不是"整条路的最外缘"：外侧通常还有非机动车道/人行道，边缘线的语义是"车行道到此为止"，
@@ -473,7 +495,7 @@ func _draw_edge_lines(doc: Doc) -> void:
 		# 中心 + 半个车道宽 = 该车道的外缘（只叠这一次偏移），再整体向中心线内收固定像素
 		var edge := off + off.normalized() * maxf(half - RoadMarks.MARK_PULL_IN_PX, 0.0)
 		RoadMarks.line(self, seg[0] + edge, seg[1] + edge,
-			RoadMarks.W_EDGE, RoadMarks.C_WHITE, zoom)
+			RoadMarks.W_EDGE, RoadMarks.c_white(), zoom)
 
 # --- 进口车道箭头 -------------------------------------------------------
 
@@ -745,12 +767,12 @@ func _draw_turn_arrow(origin: Vector2, tip: Vector2, fwd: Vector2,
 		"Left":
 			var corner := tip                            # 杆顶到 tip：四型纵向长度一致
 			var end := corner - nrm * (half_w * 1.0)
-			draw_polyline(PackedVector2Array([origin, corner, end]), ARROW_COLOR, shaft, true)
+			draw_polyline(PackedVector2Array([origin, corner, end]), UITokens.c(ARROW_TOKEN), shaft, true)
 			_arrow_head(end, (-nrm + fwd).normalized(), half_w * 0.85)   # 头朝左上（约 45°）
 		"Right":
 			var corner := tip
 			var end := corner + nrm * (half_w * 1.0)
-			draw_polyline(PackedVector2Array([origin, corner, end]), ARROW_COLOR, shaft, true)
+			draw_polyline(PackedVector2Array([origin, corner, end]), UITokens.c(ARROW_TOKEN), shaft, true)
 			_arrow_head(end, (nrm + fwd).normalized(), half_w * 0.85)    # 头朝右上（约 45°）
 		"UTurn":
 			# U 形：两条腿分居格子中心【左右各一】，头朝后。
@@ -762,11 +784,11 @@ func _draw_turn_arrow(origin: Vector2, tip: Vector2, fwd: Vector2,
 			var p1 := tip - nrm * side - shift
 			var p2 := tip + nrm * side - shift
 			var p3 := p2 - fwd * (len_px * 0.40)
-			draw_polyline(PackedVector2Array([p0, p1, p2, p3]), ARROW_COLOR, shaft, true)
+			draw_polyline(PackedVector2Array([p0, p1, p2, p3]), UITokens.c(ARROW_TOKEN), shaft, true)
 			_arrow_head(p3, -fwd, half_w * 0.80)                          # 头朝后（掉头）
 		_:
 			var back := tip - fwd * (half_w * 1.7)
-			draw_line(origin, back, ARROW_COLOR, shaft, true)
+			draw_line(origin, back, UITokens.c(ARROW_TOKEN), shaft, true)
 			_arrow_head(tip, fwd, half_w)                                 # 头朝前（直行）
 
 ## 三角箭头：尖端在 tip、指向 dir，底边半宽 half
@@ -774,7 +796,7 @@ func _arrow_head(tip: Vector2, dir: Vector2, half: float) -> void:
 	var n := Vector2(-dir.y, dir.x)
 	var back := tip - dir * (half * 1.7)
 	draw_colored_polygon(PackedVector2Array([
-		tip, back + n * half, back - n * half]), ARROW_COLOR)
+		tip, back + n * half, back - n * half]), UITokens.c(ARROW_TOKEN))
 
 # --- 连接（turn）渲染 ----------------------------------------------------
 
@@ -812,7 +834,7 @@ func _draw_turns(doc: Doc) -> void:
 		# ★ 专业配时矩阵的"当前行"用**蓝色**另标一路：橙色已经是"选中"，两者同时出现时必须能分开。
 		if int(t.id) == hl:
 			draw_polyline(pts, UITokens.SEL_GLOW, w + 11.0, true)
-			draw_polyline(pts, SUMO_LINK_HILITE, w + 4.5, true)
+			draw_polyline(pts, UITokens.c(SUMO_LINK_HILITE_TOKEN), w + 4.5, true)
 		if is_sel:
 			draw_polyline(pts, UITokens.SEL_GLOW, w + 7.0, true)
 			draw_polyline(pts, UITokens.SEL_RING, w + 2.0, true)
@@ -990,6 +1012,69 @@ func _sample_cubic(p0: Vector2, c1: Vector2, c2: Vector2, p1: Vector2, steps: in
 			+ 3.0 * mt * t * t * c2 + t * t * t * p1)
 	return pts
 
+## 路名标注（2026-12-05）：只在"这条路设了名称"时画，写在路段中点。
+## ★ 归属「标注」层（与进口箭头同一个开关）；缩得太远（屏幕长度 < 60 px）就不画，免得一屏字。
+func _draw_road_names(doc: Doc) -> void:
+	var profile: SumoProfile = EditorApp.profile
+	if profile == null or profile.overrides.is_empty():
+		return
+	var rows: Variant = profile.overrides.get("roads", [])
+	if not (rows is Array) or (rows as Array).is_empty():
+		return
+	var font: Font = _ui_font()
+	var zoom: float = _zoom()
+	for row in (rows as Array):
+		if not (row is Dictionary):
+			continue
+		var name := String((row as Dictionary).get("name", "")).strip_edges()
+		if name == "":
+			continue
+		var road := _road_of(doc, int((row as Dictionary).get("road", -1)))
+		if road.is_empty():
+			continue
+		var pa := GridCanvas.world_to_px(_node_pos(doc, int(road.a_node)))
+		var pb := GridCanvas.world_to_px(_node_pos(doc, int(road.b_node)))
+		if pa.distance_to(pb) * zoom < 60.0:
+			continue
+		var mid := (pa + pb) * 0.5
+		# ★ 先量字宽再居中（`draw_string` 的 CENTER 对齐要配合 width 才生效），
+		#   底下垫一块半透明底色：压在车道/标线上也读得清。
+		# ★ 字号按 1/zoom 折算：画布坐标会跟着相机缩放，不折算的话缩远了字就小到看不清
+		var fs: float = 14.0 / zoom
+		var w: float = font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, int(fs)).x
+		var pos := Vector2(mid.x - w * 0.5, mid.y + 5.0 / zoom)
+		draw_rect(Rect2(pos.x - 5.0 / zoom, pos.y - 15.0 / zoom, w + 10.0 / zoom, 21.0 / zoom),
+			Color(UITokens.SURFACE_0, 0.85), true)
+		draw_string(font, pos, name, HORIZONTAL_ALIGNMENT_LEFT, -1, int(fs), UITokens.INK_1)
+
+
+## 拖拽读数：长度（米）+ 方位角（0° = 正北，顺时针）。
+## ★ 画在路段中点上方，深墨字 + 浅色描边（压在路上/格子上都读得清，与测量线同一手法）。
+func _draw_readout(a_m: Vector2, b_m: Vector2) -> void:
+	var len_m: float = a_m.distance_to(b_m)
+	if len_m < 0.5:
+		return
+	var txt := "%.1f m   方位 %.1f°" % [len_m, GridCanvas.bearing_deg(a_m, b_m)]
+	var font: Font = _ui_font()
+	var zoom: float = _zoom()
+	var fs: int = maxi(int(15.0 / zoom), 6)      # ★ 屏幕字号恒定（画布坐标会随相机缩放）
+	var off_px: float = 1.0 / zoom
+	var pos: Vector2 = GridCanvas.world_to_px((a_m + b_m) * 0.5) + Vector2(12.0, -12.0) / zoom
+	var halo: Color = Color(UITokens.SURFACE_0, 0.9)
+	for off in [Vector2(off_px, 0), Vector2(-off_px, 0), Vector2(0, off_px), Vector2(0, -off_px)]:
+		draw_string(font, pos + off, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, halo)
+	draw_string(font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, UITokens.INK_1)
+
+
+## 界面字体（读数用，和面板同一套字）。★ 只 load 一次，别每帧 load。
+var _font_cache: Font = null
+
+func _ui_font() -> Font:
+	if _font_cache == null:
+		_font_cache = load(UITokens.FONT_MEDIUM)
+	return _font_cache
+
+
 ## 端点标记：吸到节点画绿环，否则画橙点
 func _draw_snap_dot(p: Vector2, node_id: int) -> void:
 	if node_id >= 0:
@@ -1033,11 +1118,11 @@ func _turn_color(ty: String) -> Color:
 ## ★ 与信号灯三色语义对齐：G = 保护放行（能走）、g = 允许但要让行（对方也是绿）。
 func _tls_state_color(state: String) -> Color:
 	match state:
-		"G": return Color("#2E7D32")
-		"g": return Color("#7CC08A")
-		"y": return Color("#E0A320")
-		"o": return Color("#9AA0A6")
-	return Color("#C0392B")          # r（含认不出来的）
+		"G": return UITokens.TLS_G
+		"g": return UITokens.TLS_G_SOFT
+		"y": return UITokens.TLS_Y
+		"o": return UITokens.TLS_OFF
+	return UITokens.TLS_R             # r（含认不出来的）
 
 
 ## 路口补面：把被"退回"剪掉的那块填回来（否则路口中间是个洞）。
@@ -1140,9 +1225,9 @@ func _junction_color() -> Color:
 # ============================================================
 ## 设施挂在车道上：检测器是**一个点**，站台/停车场是**一段**。
 ## 颜色按用途分，与信号灯的绿/黄/红错开（避免"这段黄线是黄灯吗"）。
-const FACILITY_DET_COLOR := Color("#2A9D8F")    ## 检测器（青）
-const FACILITY_STOP_COLOR := Color("#E9A23B")   ## 公交站（琥珀）
-const FACILITY_PARK_COLOR := Color("#5B7BD5")   ## 停车场（靛）
+const FACILITY_DET_TOKEN := "facility_det"      ## 检测器（青）
+const FACILITY_STOP_TOKEN := "facility_stop"    ## 公交站（琥珀）
+const FACILITY_PARK_TOKEN := "facility_park"    ## 停车场（靛）
 
 
 ## 车道上的「pos 米处」对应哪个屏幕像素点（含横向偏移，落在车道中线）
@@ -1157,10 +1242,10 @@ func _lane_point_px(doc: Doc, lane: Dictionary, pos_m: float) -> Vector2:
 
 func _facility_color(kind: String) -> Color:
 	if kind == SumoFacilitiesModel.KIND_BUS_STOP:
-		return FACILITY_STOP_COLOR
+		return UITokens.c(FACILITY_STOP_TOKEN)
 	if kind == SumoFacilitiesModel.KIND_PARKING:
-		return FACILITY_PARK_COLOR
-	return FACILITY_DET_COLOR
+		return UITokens.c(FACILITY_PARK_TOKEN)
+	return UITokens.c(FACILITY_DET_TOKEN)
 
 
 func _draw_facilities(doc: Doc) -> void:
@@ -1193,7 +1278,7 @@ func _draw_facilities(doc: Doc) -> void:
 				draw_circle(p, 9.0, UITokens.SEL_GLOW)
 			var box := Rect2(p - Vector2(4.5, 4.5), Vector2(9, 9))
 			draw_rect(box, color, true)
-			draw_rect(box, Color.WHITE, false, 1.2)
+			draw_rect(box, UITokens.MARK_WHITE, false, 1.2)
 		else:
 			# 站台 / 停车场：一段
 			var a := _lane_point_px(doc, lane, float(row.get("start", 0.0)))
@@ -1202,7 +1287,7 @@ func _draw_facilities(doc: Doc) -> void:
 				draw_line(a, b, UITokens.SEL_GLOW, 13.0, true)
 			draw_line(a, b, color, 8.0, true)
 			# 两端各一个小横杠，像站台/车位边界
-			draw_line(a, b, Color(1, 1, 1, 0.65), 2.0, true)
+			draw_line(a, b, Color(UITokens.MARK_WHITE, 0.65), 2.0, true)
 
 
 ## 点中哪个设施（世界坐标，米）。找不到返回 ""。

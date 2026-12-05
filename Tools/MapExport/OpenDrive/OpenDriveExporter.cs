@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Xml;
 using SignalPlanner.MapExport.Geo;
+using SignalPlanner.MapExport.Sumo;
 using SimCore.Model;
 
 namespace SignalPlanner.MapExport.OpenDrive;
@@ -23,12 +24,17 @@ public static class OpenDriveExporter
 
     public static void Write(ExportGraph graph, MapExportOptions options, GeoProjection? geo, string path)
     {
+        // ★ 道路属性（名称 / 优先级）来自专业档；没有就一个字节都不多写。
+        //   实测（2026-12-05，SUMO 1.28）：xodr 的 road@priority **不被 netconvert 采纳**，
+        //   <request> 让行表不变；名称则会被带进 net.xml。这里仍然写，是为了让将来
+        //   支持该属性的 SUMO 版本直接生效；当下真正落地的是 SumoNetOverride 里的 edge 属性。
+        Dictionary<int, SumoRoadAttr> roadAttrs = SumoRoadOverrides.Parse(options.SumoProfileJson);
         string tmp = path + ".tmp";
         try
         {
             using (var writer = XmlWriter.Create(tmp, CreateSettings()))
             {
-                WriteDocument(writer, graph, options, geo);
+                WriteDocument(writer, graph, options, geo, roadAttrs);
             }
 
             File.Move(tmp, path, true);
@@ -53,7 +59,8 @@ public static class OpenDriveExporter
         };
     }
 
-    private static void WriteDocument(XmlWriter writer, ExportGraph graph, MapExportOptions options, GeoProjection? geo)
+    private static void WriteDocument(XmlWriter writer, ExportGraph graph, MapExportOptions options,
+        GeoProjection? geo, Dictionary<int, SumoRoadAttr> roadAttrs)
     {
         writer.WriteStartDocument();
         writer.WriteStartElement("OpenDRIVE");
@@ -64,12 +71,12 @@ public static class OpenDriveExporter
         {
             if (road.ForwardLanes.Count > 0)
             {
-                WriteDirectionalRoad(writer, graph, road, forward: true);
+                WriteDirectionalRoad(writer, graph, road, forward: true, roadAttrs);
             }
 
             if (road.BackwardLanes.Count > 0)
             {
-                WriteDirectionalRoad(writer, graph, road, forward: false);
+                WriteDirectionalRoad(writer, graph, road, forward: false, roadAttrs);
             }
         }
 
@@ -172,7 +179,8 @@ public static class OpenDriveExporter
         writer.WriteEndElement();
     }
 
-    private static void WriteDirectionalRoad(XmlWriter writer, ExportGraph graph, ExportRoad road, bool forward)
+    private static void WriteDirectionalRoad(XmlWriter writer, ExportGraph graph, ExportRoad road, bool forward,
+        Dictionary<int, SumoRoadAttr> roadAttrs)
     {
         List<ExportLane> laneList = forward ? road.ForwardLanes : road.BackwardLanes;
         if (laneList.Count == 0)
@@ -189,11 +197,18 @@ public static class OpenDriveExporter
         double dy = forward ? road.Dy : -road.Dy;
         double heading = Math.Atan2(dy, dx);
 
+        roadAttrs.TryGetValue(road.Id, out SumoRoadAttr? attr);
+
         writer.WriteStartElement("road");
         writer.WriteAttributeString("id", roadId.ToString(CultureInfo.InvariantCulture));
-        writer.WriteAttributeString("name", $"road_{road.Id}_{(forward ? "f" : "b")}");
+        writer.WriteAttributeString("name",
+            !string.IsNullOrWhiteSpace(attr?.Name) ? attr!.Name! : $"road_{road.Id}_{(forward ? "f" : "b")}");
         writer.WriteAttributeString("length", F(road.Length));
         writer.WriteAttributeString("junction", "-1");
+        if (attr?.Priority is int priority)
+        {
+            writer.WriteAttributeString("priority", priority.ToString(CultureInfo.InvariantCulture));
+        }
 
         bool hasStartLink = graph.JunctionNodes.Contains(startNode) || LinkedRoadAt(road, startNode) >= 0;
         bool hasEndLink = graph.JunctionNodes.Contains(endNode) || LinkedRoadAt(road, endNode) >= 0;

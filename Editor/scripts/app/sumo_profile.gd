@@ -277,6 +277,11 @@ func _normalize_ints() -> void:
 			for sid in _as_array(row["stops"]):
 				cleaned.append(String(sid))
 			row["stops"] = cleaned
+	for row in _as_array(overrides.get("roads")):
+		if row is Dictionary:
+			(row as Dictionary)["road"] = int((row as Dictionary).get("road", -1))
+			if (row as Dictionary).has("priority"):
+				(row as Dictionary)["priority"] = int((row as Dictionary)["priority"])
 	for row in additional:
 		if row.has("lane"):
 			row["lane"] = int(row["lane"])
@@ -332,6 +337,20 @@ func remapped(map_node: Dictionary, map_lane: Dictionary, map_turn: Dictionary) 
 		ov["lanes"] = lanes
 	if not conns.is_empty():
 		ov["connections"] = conns
+	# ★ 道路属性（名称 / 优先级）：road id **不参与 renumber**（lanes[].road 存盘前后是同一个数），
+	#   所以原样带过去；被删掉的路由 SumoNetModel.prune() 清。
+	var roads_ov := _as_array(overrides.get("roads"))
+	if not roads_ov.is_empty():
+		var kept: Array = []
+		for row in roads_ov:
+			if row is Dictionary:
+				var r: Dictionary = (row as Dictionary).duplicate(true)
+				r["road"] = int(r.get("road", -1))
+				if r.has("priority"):
+					r["priority"] = int(r["priority"])
+				kept.append(r)
+		if not kept.is_empty():
+			ov["roads"] = kept
 	out.overrides = ov
 
 	out.revision = revision

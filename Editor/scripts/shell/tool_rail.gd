@@ -83,15 +83,15 @@ func _build() -> void:
 	m.add_child(v)
 
 	# --- 4 个模式（互斥）---
-	_add_mode(v, EditorMode.Kind.ROAD, "道", "道路模式（1）：画路 / 改形 / 拆分")
-	_add_mode(v, EditorMode.Kind.CONNECT, "连", "连接模式（2）：转向连接 / 信号")
-	_add_mode(v, EditorMode.Kind.TRAFFIC, "车", "车辆模式（3）：车道与过街")
-	_add_mode(v, EditorMode.Kind.DECO, "饰", "装饰模式（4）：铺贴图")
+	_add_mode(v, EditorMode.Kind.ROAD, UIIcons.road(28), "道路模式（1）：画路 / 改形 / 拆分")
+	_add_mode(v, EditorMode.Kind.CONNECT, UIIcons.link(28), "连接模式（2）：转向连接 / 信号")
+	_add_mode(v, EditorMode.Kind.TRAFFIC, UIIcons.car(28), "车辆模式（3）：车道与过街")
+	_add_mode(v, EditorMode.Kind.DECO, UIIcons.tree(28), "装饰模式（4）：铺贴图")
 
 	v.add_child(_sep())
 
 	# --- 2 个工具（"生"已按老板要求去掉：生成连接仍在连接模式的 G 键上）---
-	_btn_measure = Clay.icon_btn("测", BOX)
+	_btn_measure = Clay.icon_btn("测", BOX, UIIcons.ruler(28))
 	_btn_measure.toggle_mode = true                 # 亮着 = 正在测量（Esc 或再点一次退出）
 	_btn_measure.tooltip_text = "测量（M）：左键点两点读距离与方位角；再点一次或 Esc 退出"
 	_btn_measure.pressed.connect(_on_measure)
@@ -99,24 +99,22 @@ func _build() -> void:
 		_btn_measure.set_pressed_no_signal(bool(_grid.measuring))
 	v.add_child(_btn_measure)
 
-	_btn_snap = Clay.icon_btn("吸", BOX)
+	_btn_snap = Clay.icon_btn("吸", BOX, UIIcons.magnet(28))
 	_btn_snap.toggle_mode = true
 	_btn_snap.tooltip_text = "格点吸附 开/关（X）"
 	_btn_snap.pressed.connect(_on_snap)
 	v.add_child(_btn_snap)
 
 	# --- 底部发丝线：与画布分隔 ---
-	var line := ColorRect.new()
-	line.color = UITokens.SURFACE_3
-	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var line := ThemedLine.make("surface_3")
 	line.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
 	line.offset_left = -1
 	line.offset_right = 0
 	add_child(line)
 
 
-func _add_mode(parent: Node, kind: int, glyph: String, tip: String) -> void:
-	var b := Clay.icon_btn(glyph, BOX)
+func _add_mode(parent: Node, kind: int, glyph: Texture2D, tip: String) -> void:
+	var b := Clay.icon_btn("", BOX, glyph)
 	b.theme_type_variation = "ModeButton"     # 按下态透明，橙底交给滑块
 	b.toggle_mode = true
 	b.button_group = _group
@@ -127,11 +125,7 @@ func _add_mode(parent: Node, kind: int, glyph: String, tip: String) -> void:
 
 
 func _sep() -> Control:
-	var c := ColorRect.new()
-	c.color = UITokens.SURFACE_3
-	c.custom_minimum_size = Vector2(0, 1)
-	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return c
+	return ThemedLine.make("surface_3", Vector2(0, 1))
 
 
 func _on_mode_changed(kind: int) -> void:

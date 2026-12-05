@@ -110,6 +110,9 @@ var show_annotations: bool = true    ## 标注（进口转向箭头 + 节点白�
 var show_basemap: bool = true        ## 底图（描图垫）
 var help_panel: Node = null          ## F1 键位表浮层（help_panel.gd 自己注册进来，同 deco_layer 的手法）
 
+## 整体拖动（Alt+拖）的基准位置：node id → 按下时的坐标（米）
+var _move_base: Dictionary = {}
+
 var _undo: Array = []
 var _redo: Array = []
 var _pending: Dictionary = {}        ## 当前手势"改动前"的快照（空 = 没在记）
@@ -344,6 +347,37 @@ func toggle_edition() -> void:
 
 func is_pro() -> bool:
 	return edition == Edition.Level.PRO
+
+
+# --- 配色（浅色 / 夜间；2026-12-05）----------------------------------------
+# ★ 真正的实现在 autoload `ThemeBus` 里；这里只是给"菜单 / 按钮 / 快捷键"一个统一入口，
+#   顺带把提示（toast）也一起做了 —— 面板不该直接碰 ThemeBus。
+
+## 切到指定配色
+func set_palette(id: String) -> void:
+	if not UIPalettes.has(id) or id == ThemeBus.palette_id:
+		return
+	ThemeBus.apply(id)
+	toast("配色：%s（%s）" % [UIPalettes.label(id), UIPalettes.hint(id)], "info")
+
+
+## 循环到下一套配色
+func cycle_palette() -> void:
+	var next := UIPalettes.next_id(ThemeBus.palette_id)
+	ThemeBus.apply(next)
+	toast("配色：%s（%s）" % [UIPalettes.label(next), UIPalettes.hint(next)], "info")
+
+
+## 浅色 ↔ 夜间 一键互切
+func toggle_dark() -> void:
+	var twin := UIPalettes.dark_twin(ThemeBus.palette_id)
+	ThemeBus.apply(twin)
+	toast("已切到%s：%s" % ["夜间模式" if ThemeBus.is_dark() else "浅色模式",
+		UIPalettes.label(twin)], "info")
+
+
+func palette_id() -> String:
+	return ThemeBus.palette_id
 
 ## 让所有"仅专业模式可见"的节点跟着开/关。
 ## ★ 约定：专业专属的界面节点把自己 `add_to_group("pro_only")`，这里统一管，
@@ -2115,9 +2149,12 @@ func open_recent(index: int) -> bool:
 ## ★ 所有弹窗 / 子窗口都要先过这里（E91 C19，2026-10-28）。
 ##   内嵌子窗口的视口默认用项目的 clear color（深灰 #4C4C4C）填底；圆角面板盖不满四个角，
 ##   于是四角露出深灰块（看起来像"圆角卡片底下垫了一张黑纸"）。窗口底透明后，角上只剩主题里的阴影。
+## ★ 2026-12-05：`transparent_bg` 之后还要**显式挂当前主题**（`ThemeBus.attach_window`）——
+##   主题现在是运行时按配色生成的，`res://ui/editor_theme.tres` 早就不是"当前这套"了。
 func prep_window(w: Window) -> void:
 	if w != null:
 		w.transparent_bg = true
+		ThemeBus.attach_window(w)
 
 ## 关掉一个弹窗：★ 必须立刻从 root 摘掉 —— queue_free 是延迟的，摘晚了新弹窗会报
 
@@ -2831,6 +2868,174 @@ func apply_selection_template(keys: Dictionary) -> int:
 	print("批量：套模板（%d 个字段）→ %d 条路" % [keys.size(), n])
 	toast("批量：套模板 → %d 条路（车道已重建，连接需重新生成）" % n, "warn")
 	return n
+
+# --- 路网模板（2026-12-05）----------------------------------------------
+# ★ 落点 = 当前视口中心（对齐 5 m 格点）；横断面用"新建路默认"（面板里点过的模板优先）。
+#   生成后自动给每个路口推导转向（与连接模式按 G 同一条路），一次操作 = 一步撤销。
+
+## 视口中心的世界坐标（米）；拿不到相机时回原点
+func viewport_center_m() -> Vector2:
+	var sc: Node = get_tree().current_scene
+	if sc == null:
+		return Vector2.ZERO
+	var cam: Node = sc.get_node_or_null("EditorCamera")
+	if cam == null:
+		return Vector2.ZERO
+	var p: Vector2 = (cam as Node2D).global_position
+	return Vector2(p.x, -p.y) / 4.0        # PPM = 4（GridCanvas.PPM），Y 轴翻转
+
+
+## 插入一个路网模板。kind = "cross" / "tee" / "corner" / "grid"
+## opts: arm_m / cols / rows / spacing_m / signalized / turns（默认 true = 顺手生成转向）
+func insert_template(kind: String, opts: Dictionary = {}) -> bool:
+	if doc == null:
+		return false
+	var center := viewport_center_m()
+	center = Vector2(roundf(center.x / 5.0) * 5.0, roundf(center.y / 5.0) * 5.0)
+	var tmpl: Dictionary = Doc.default_template()
+	if not new_road_template.is_empty():
+		tmpl = new_road_template.duplicate(true)
+	var arm: float = float(opts.get("arm_m", NetTemplates.DEFAULT_ARM_M))
+	var sig: bool = bool(opts.get("signalized", kind != "grid"))
+	var want_turns: bool = bool(opts.get("turns", true))
+
+	begin_edit()
+	var res: Dictionary = {}
+	match kind:
+		"cross":
+			res = NetTemplates.cross(doc, center, arm, tmpl, sig)
+		"tee":
+			res = NetTemplates.tee(doc, center, arm, tmpl, sig)
+		"corner":
+			res = NetTemplates.corner(doc, center, arm, tmpl)
+		"grid":
+			res = NetTemplates.grid(doc, center,
+				int(opts.get("cols", 3)), int(opts.get("rows", 3)),
+				float(opts.get("spacing_m", NetTemplates.DEFAULT_SPACING_M)), tmpl, sig)
+		_:
+			end_edit()
+			push_warning("不认识的模板：%s" % kind)
+			return false
+	invalidate_temp_spmap()
+	var added_turns := 0
+	if want_turns:
+		for nid in res.get("junctions", []):
+			added_turns += derive_turns_at(int(nid))
+	end_edit()
+
+	var roads: Array = res.get("roads", [])
+	var nodes: Array = res.get("nodes", [])
+	var label: String = String({"cross": "十字路口", "tee": "丁字路口", "corner": "直角弯",
+		"grid": "方格路网"}.get(kind, kind))
+	print("模板「%s」：节点 %d 个 / 路 %d 条 / 转向 +%d" % [label, nodes.size(), roads.size(), added_turns])
+	toast("已生成%s：%d 条路%s" % [label, roads.size(),
+		("，转向 +%d" % added_turns) if want_turns else "（未生成转向）"], "ok")
+	set_mode(EditorMode.Kind.ROAD)
+	return true
+
+
+# --- 选中整体变换：移动 / 旋转 / 镜像（2026-12-05）----------------------
+# ★ 口径：作用对象 = 当前选中的路（`selection`，右键拖框选 / 单击一条）及其两端节点。
+#   一次操作 = 一步撤销；不动转向与相位（它们引用车道 id）。
+
+## 选中路涉及的全部节点 id（去重）
+func selection_node_ids() -> Array:
+	var ids: Array = []
+	var rids := selection_roads()
+	# ★ 兜底：只有 selected_road 而 selection 是空的（个别入口只设了单选）
+	if rids.is_empty() and selected_road >= 0 and not doc.find_road(selected_road).is_empty():
+		rids = [selected_road]
+	for rid in rids:
+		var r := doc.find_road(int(rid))
+		if r.is_empty():
+			continue
+		for nid in [int(r.a_node), int(r.b_node)]:
+			if not ids.has(nid):
+				ids.append(nid)
+	return ids
+
+
+## 选中路的中心（米）—— 旋转 / 镜像的轴心
+func selection_center_m() -> Vector2:
+	var ids := selection_node_ids()
+	if ids.is_empty():
+		return Vector2.ZERO
+	var acc := Vector2.ZERO
+	for nid in ids:
+		acc += doc.node_pos(int(nid))
+	return acc / float(ids.size())
+
+
+## 拖动整体平移：按下时记下基准（Alt+拖）
+func begin_move_selection() -> bool:
+	var ids := selection_node_ids()
+	if ids.is_empty():
+		return false
+	_move_base.clear()
+	for nid in ids:
+		_move_base[int(nid)] = doc.node_pos(int(nid))
+	return true
+
+
+## 拖动中：把选中整体挪到"基准 + delta"
+func update_move_selection(delta_m: Vector2) -> void:
+	if _move_base.is_empty():
+		return
+	for nid in _move_base.keys():
+		doc.move_node(int(nid), (_move_base[nid] as Vector2) + delta_m)
+	for rid in selection_roads():
+		doc.refresh_road_lengths(int(rid))
+	doc.dirty = true
+
+
+func end_move_selection() -> void:
+	if _move_base.is_empty():
+		return
+	var n := _move_base.size()
+	_move_base.clear()
+	print("整体移动：%d 个节点" % n)
+
+
+## 绕选中中心旋转 deg 度（正 = 逆时针，世界坐标 Y+ 为北）
+func rotate_selection(deg: float) -> bool:
+	var ids := selection_node_ids()
+	if ids.is_empty():
+		toast("先选中要旋转的路（点一条，或右键拖框选多条）", "warn")
+		return false
+	var c := selection_center_m()
+	var a := deg_to_rad(deg)
+	var ca := cos(a)
+	var sa := sin(a)
+	begin_edit()
+	doc.transform_nodes(ids, func(p: Vector2) -> Vector2:
+		var v := p - c
+		return c + Vector2(v.x * ca - v.y * sa, v.x * sa + v.y * ca))
+	end_edit()
+	print("整体旋转 %.0f°：%d 条路 / %d 个节点" % [deg, selection_roads().size(), ids.size()])
+	toast("已旋转 %.0f°（Ctrl+Z 可撤销）" % deg, "info")
+	return true
+
+
+## 以选中中心为轴镜像翻转。horizontal = 左右翻（沿竖轴）；否则上下翻（沿横轴）。
+func mirror_selection(horizontal: bool) -> bool:
+	var ids := selection_node_ids()
+	if ids.is_empty():
+		toast("先选中要镜像的路（点一条，或右键拖框选多条）", "warn")
+		return false
+	var c := selection_center_m()
+	begin_edit()
+	if horizontal:
+		doc.transform_nodes(ids, func(p: Vector2) -> Vector2:
+			return Vector2(2.0 * c.x - p.x, p.y))
+	else:
+		doc.transform_nodes(ids, func(p: Vector2) -> Vector2:
+			return Vector2(p.x, 2.0 * c.y - p.y))
+	end_edit()
+	print("整体%s镜像：%d 条路 / %d 个节点" % ["水平" if horizontal else "垂直",
+		selection_roads().size(), ids.size()])
+	toast("已%s镜像（Ctrl+Z 可撤销）" % ("左右" if horizontal else "上下"), "info")
+	return true
+
 
 ## 批量删：整体一个撤销步；删完把已不存在的剔掉，剩下的仍选中
 func delete_selection() -> void:

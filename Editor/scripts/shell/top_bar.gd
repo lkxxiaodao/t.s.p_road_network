@@ -26,6 +26,19 @@ const V_LOAD_BASEMAP := 0
 const V_BASEMAP_PANEL := 1
 const V_FIT_ALL := 2
 const V_RESET_LAYOUT := 3
+const V_PALETTE_NEXT := 4
+const V_PALETTE_DARK := 5
+const V_PALETTE_BASE := 100      ## 100 + UIPalettes.ORDER 的下标
+
+## 「路网」菜单（2026-12-05）：模板一键生成 + 选中整体变换
+const N_CROSS := 0
+const N_TEE := 1
+const N_CORNER := 2
+const N_GRID_3X3 := 3
+const N_GRID_4X3 := 4
+const N_ROTATE := 10
+const N_MIRROR_H := 11
+const N_MIRROR_V := 12
 
 var _file_label: Label
 var _check_label: Label
@@ -35,6 +48,8 @@ var _last_file_text := ""
 var _last_check_text := ""
 var _pill_basic: Button
 var _pill_pro: Button
+var _theme_btn: Button
+var _brand_dot: Label
 
 
 func _ready() -> void:
@@ -45,6 +60,9 @@ func _ready() -> void:
 	_refresh()
 	# ★ 能力级（基础/专业）切换：别的入口（Ctrl+Shift+E）改了状态，这里要跟上
 	EditorApp.edition_changed.connect(_on_edition_changed)
+	# ★ 配色变化：品牌圆点 / 主题按钮文字 / 校验徽标颜色都要重刷（它们是写死的覆盖色）
+	ThemeBus.changed.connect(func(_id: String) -> void: _apply_theme())
+	_apply_theme()
 	set_process(true)
 
 
@@ -80,12 +98,11 @@ func _build() -> void:
 	brand.theme_type_variation = "TitleLabel"
 	brand.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	h.add_child(brand)
-	var dot := Label.new()
-	dot.text = "●"
-	dot.add_theme_color_override("font_color", UITokens.ORANGE_500)
-	dot.add_theme_font_size_override("font_size", UITokens.T_CAP)
-	dot.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	h.add_child(dot)
+	_brand_dot = Label.new()
+	_brand_dot.text = "●"
+	_brand_dot.add_theme_font_size_override("font_size", UITokens.T_CAP)
+	_brand_dot.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	h.add_child(_brand_dot)
 
 	h.add_child(_divider())
 
@@ -112,11 +129,21 @@ func _build() -> void:
 	mb_recent.get_popup().about_to_popup.connect(_fill_recent_menu.bind(mb_recent))
 	menus.add_child(mb_recent)
 
+	var mb_net := _menu("路网", _on_net_menu)
+	mb_net.get_popup().about_to_popup.connect(_fill_net_menu.bind(mb_net))
+	menus.add_child(mb_net)
+
 	# --- 撑开 ---
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	h.add_child(spacer)
+
+	# --- 右：配色（点一下切下一套；Ctrl+Shift+T / Ctrl+Shift+D）---
+	_theme_btn = Clay.btn("", "ghost")
+	_theme_btn.tooltip_text = "切换配色（Ctrl+Shift+T 下一套；Ctrl+Shift+D 浅色/夜间）"
+	_theme_btn.pressed.connect(func() -> void: EditorApp.cycle_palette())
+	h.add_child(_theme_btn)
 
 	# --- 右：能力级（基础 / 专业）双段胶囊 ---
 	h.add_child(_edition_capsule())
@@ -124,12 +151,12 @@ func _build() -> void:
 	h.add_child(_divider())
 
 	# --- 右：撤销 / 重做 ---
-	_btn_undo = Clay.icon_btn("↶", 32)
+	_btn_undo = Clay.icon_btn("↶", 34, UIIcons.undo(24))
 	_btn_undo.tooltip_text = "撤销（Ctrl+Z；最多 100 步）"
 	_btn_undo.pressed.connect(func() -> void: EditorApp.undo())
 	h.add_child(_btn_undo)
 
-	_btn_redo = Clay.icon_btn("↷", 32)
+	_btn_redo = Clay.icon_btn("↷", 34, UIIcons.redo(24))
 	_btn_redo.tooltip_text = "重做（Ctrl+Y）"
 	_btn_redo.pressed.connect(func() -> void: EditorApp.redo())
 	h.add_child(_btn_redo)
@@ -174,9 +201,7 @@ func _build() -> void:
 	h.add_child(export_btn)
 
 	# --- 底边 1px 发丝线：把顶栏和画布分开（不用投影，投影会压住网格第一行）---
-	var line := ColorRect.new()
-	line.color = UITokens.SURFACE_3
-	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var line := ThemedLine.make("surface_3")
 	line.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	line.offset_top = -1
 	line.offset_bottom = 0
@@ -219,12 +244,9 @@ func _on_edition_changed(_level: int) -> void:
 	_sync_edition_pills()
 
 
-func _divider() -> ColorRect:
-	var c := ColorRect.new()
-	c.color = UITokens.SURFACE_3
-	c.custom_minimum_size = Vector2(1, 22)
+func _divider() -> ThemedLine:
+	var c := ThemedLine.make("surface_3", Vector2(1, 22))
 	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return c
 
 
@@ -292,7 +314,47 @@ func _fill_view_menu(mb: MenuButton) -> void:
 	pop.add_separator()
 	_add(pop, "缩放到全部内容", V_FIT_ALL, KEY_HOME)
 	pop.add_separator()
+	_add(pop, "下一套配色", V_PALETTE_NEXT, KEY_MASK_CTRL | KEY_MASK_SHIFT | KEY_T)
+	_add(pop, "浅色 / 夜间", V_PALETTE_DARK, KEY_MASK_CTRL | KEY_MASK_SHIFT | KEY_D)
+	pop.add_separator()
+	var ids: Array[String] = UIPalettes.ids()
+	for i in ids.size():
+		var idx := _add(pop, "　%s（%s）" % [UIPalettes.label(ids[i]), UIPalettes.hint(ids[i])],
+			V_PALETTE_BASE + i)
+		pop.set_item_as_checkable(idx, true)
+		pop.set_item_checked(idx, ids[i] == ThemeBus.palette_id)
+	pop.add_separator()
 	_add(pop, "重置面板布局", V_RESET_LAYOUT)
+
+
+## 「路网」菜单：模板 + 整体变换。★ 变换三项没有选中时点了会提示（不禁用，免得"点了没反应"）
+func _fill_net_menu(mb: MenuButton) -> void:
+	var pop := mb.get_popup()
+	pop.clear()
+	_add(pop, "生成十字路口", N_CROSS)
+	_add(pop, "生成丁字路口", N_TEE)
+	_add(pop, "生成直角弯", N_CORNER)
+	_add(pop, "生成方格路网 3×3", N_GRID_3X3)
+	_add(pop, "生成方格路网 4×3", N_GRID_4X3)
+	pop.add_separator()
+	_add(pop, "选中顺时针旋转 90°", N_ROTATE, KEY_MASK_CTRL | KEY_R)
+	_add(pop, "选中左右镜像", N_MIRROR_H, KEY_MASK_CTRL | KEY_MASK_SHIFT | KEY_H)
+	_add(pop, "选中上下镜像", N_MIRROR_V, KEY_MASK_CTRL | KEY_MASK_SHIFT | KEY_J)
+	pop.add_separator()
+	pop.add_item("（Alt + 拖动 = 整体平移选中）", -1)
+	pop.set_item_disabled(pop.item_count - 1, true)
+
+
+func _on_net_menu(id: int) -> void:
+	match id:
+		N_CROSS: EditorApp.insert_template("cross")
+		N_TEE: EditorApp.insert_template("tee")
+		N_CORNER: EditorApp.insert_template("corner")
+		N_GRID_3X3: EditorApp.insert_template("grid", {"cols": 3, "rows": 3})
+		N_GRID_4X3: EditorApp.insert_template("grid", {"cols": 4, "rows": 3})
+		N_ROTATE: EditorApp.rotate_selection(-90.0)
+		N_MIRROR_H: EditorApp.mirror_selection(true)
+		N_MIRROR_V: EditorApp.mirror_selection(false)
 
 
 ## 最近文件：每次展开都重建（保存/打开都会改它，缓存必然对不上）
@@ -346,6 +408,14 @@ func _on_view_menu(id: int) -> void:
 				bm2.toggle_panel()
 		V_FIT_ALL: EditorApp.fit_all()
 		V_RESET_LAYOUT: _reset_layout()
+		V_PALETTE_NEXT: EditorApp.cycle_palette()
+		V_PALETTE_DARK: EditorApp.toggle_dark()
+		_:
+			if id >= V_PALETTE_BASE:
+				var ids: Array[String] = UIPalettes.ids()
+				var k := id - V_PALETTE_BASE
+				if k >= 0 and k < ids.size():
+					EditorApp.set_palette(ids[k])
 
 
 func _on_recent_menu(id: int) -> void:
@@ -377,6 +447,16 @@ func _basemap() -> Node:
 # ============================================================
 # 每帧刷新（只在文本变时写 Label —— 赋值会触发重排）
 # ============================================================
+
+## 配色变了 / 启动时：把写死过颜色的控件重刷一遍。
+func _apply_theme() -> void:
+	if _brand_dot != null:
+		_brand_dot.add_theme_color_override("font_color", UITokens.ORANGE_500)
+	if _theme_btn != null:
+		_theme_btn.text = "◐ %s" % UIPalettes.label(ThemeBus.palette_id)
+	_last_check_text = ""          # ★ 逼 _refresh 重写校验徽标的颜色
+	_refresh()
+
 
 func _refresh() -> void:
 	if _btn_undo != null:

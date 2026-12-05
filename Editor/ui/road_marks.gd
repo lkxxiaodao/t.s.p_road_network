@@ -58,9 +58,15 @@ const MARK_PULL_IN_PX := 1.0
 const DASH_ON_M := 2.0
 const DASH_OFF_M := 4.0
 
-# --- 颜色 ---
-const C_WHITE := Color(1.0, 1.0, 1.0, 0.85)   ## 条纹比停止线淡一档，免得盖住连接曲线
-const C_YELLOW := Color("#F2C230")
+# --- 颜色（读令牌，不写死：换配色 / 夜间模式时标线要跟着变）---
+## 白色标线：比纯白淡一档，免得盖住连接曲线。
+static func c_white() -> Color:
+	return Color(UITokens.MARK_WHITE, 0.85)
+
+
+## 中心双黄线。
+static func c_yellow() -> Color:
+	return UITokens.MARK_YELLOW
 
 const CROSS_MIN_SEG_PX := 6.0   ## 屏幕段长低于这个 → 虚线退化成实线
 const CROSS_MIN_W_PX := 1.2     ## 屏幕线宽低于这个 → 同样退化
@@ -121,7 +127,7 @@ static func stop_line(ci: CanvasItem, center: Vector2, nrm: Vector2,
 	if half_len <= 0.5:
 		return
 	var n := nrm.normalized()
-	line(ci, center - n * half_len, center + n * half_len, W_STOP, C_WHITE, zoom)
+	line(ci, center - n * half_len, center + n * half_len, W_STOP, c_white(), zoom)
 
 
 ## 双黄实线（对向分界）：沿 p0→p1 画两条平行黄线，中心距 = (线宽 + 净间距) / 2 × 2。
@@ -131,8 +137,8 @@ static func double_yellow(ci: CanvasItem, p0: Vector2, p1: Vector2, zoom: float)
 		return
 	var offset := (W_DIVIDER + DY_GAP_M) * 0.5 * float(GridCanvas.PPM)
 	var n := Vector2(-d.y, d.x).normalized() * offset
-	line(ci, p0 + n, p1 + n, W_DIVIDER, C_YELLOW, zoom)
-	line(ci, p0 - n, p1 - n, W_DIVIDER, C_YELLOW, zoom)
+	line(ci, p0 + n, p1 + n, W_DIVIDER, c_yellow(), zoom)
+	line(ci, p0 - n, p1 - n, W_DIVIDER, c_yellow(), zoom)
 
 
 ## 人行横道条纹：`center` 是横道中心、`along` 是车流方向、`span` 是过街方向的半长。
@@ -149,5 +155,5 @@ static func crosswalk(ci: CanvasItem, center: Vector2, along: Vector2, span: flo
 	var t := -span
 	while t <= span:
 		var c := center + s * t
-		ci.draw_line(c - a * half_len, c + a * half_len, C_WHITE, pw, true)
+		ci.draw_line(c - a * half_len, c + a * half_len, c_white(), pw, true)
 		t += step

@@ -73,6 +73,13 @@ const NETCONVERT_DEFAULTS := {
 const KEY_JUNCTION := "node"
 const KEY_LANE := "lane"
 const KEY_TURN := "turn"
+const KEY_ROAD := "road"
+
+## 道路级可覆盖字段。★ 限速不在这里：它在 `.spmap` 的车道上（改它会动到游戏侧仿真）。
+const ROAD_FIELDS := ["name", "priority"]
+## 优先级的取值范围（SUMO 里数值大者优先；0 / 负数留给"不覆盖"）
+const PRIORITY_MIN := 1
+const PRIORITY_MAX := 20
 
 
 # ============================================================
@@ -151,6 +158,96 @@ static func clear_lane(profile: SumoProfile, lane_id: int) -> bool:
 	profile.overrides["lanes"] = rows
 	if rows.is_empty():
 		profile.overrides.erase("lanes")
+	return true
+
+
+# ============================================================
+# 道路（名称 / 优先级）
+# ============================================================
+
+static func _roads(profile: SumoProfile) -> Array:
+	if profile == null:
+		return []
+	var raw = profile.overrides.get("roads", [])
+	return raw if raw is Array else []
+
+
+static func road_row(profile: SumoProfile, road_id: int) -> Dictionary:
+	for row in _roads(profile):
+		if int(row.get(KEY_ROAD, -1)) == road_id:
+			return row
+	return {}
+
+
+static func has_road(profile: SumoProfile, road_id: int) -> bool:
+	return not road_row(profile, road_id).is_empty()
+
+
+## 道路名称（"" = 没设）
+static func road_name(profile: SumoProfile, road_id: int) -> String:
+	return String(road_row(profile, road_id).get("name", ""))
+
+
+## 道路优先级（0 = 没设 = 跟随 netconvert）
+static func road_priority(profile: SumoProfile, road_id: int) -> int:
+	return int(road_row(profile, road_id).get("priority", 0))
+
+
+## 改一个道路字段。空串 / 0 = 删掉这个字段；整行没字段了连行一起删。
+## 返回是否真的变了（没变别占一步撤销）。
+static func set_road_field(profile: SumoProfile, road_id: int, key: String, value) -> bool:
+	if profile == null:
+		return false
+	if not ROAD_FIELDS.has(key):
+		return false
+
+	var rows := _roads(profile)
+	var index := -1
+	for i in rows.size():
+		if int(rows[i].get(KEY_ROAD, -1)) == road_id:
+			index = i
+			break
+
+	var empty := _is_blank(value)
+	if key == "priority" and not empty:
+		value = clampi(int(value), PRIORITY_MIN, PRIORITY_MAX)
+
+	if index < 0:
+		if empty:
+			return false
+		rows.append({KEY_ROAD: road_id, key: value})
+		profile.overrides["roads"] = rows
+		return true
+
+	var row: Dictionary = rows[index]
+	var old = row.get(key, null)
+	if empty:
+		if not row.has(key):
+			return false
+		row.erase(key)
+	else:
+		if old != null and _same(old, value):
+			return false
+		row[key] = value
+
+	if row.size() <= 1:
+		rows.remove_at(index)
+	if rows.is_empty():
+		profile.overrides.erase("roads")
+	else:
+		profile.overrides["roads"] = rows
+	return true
+
+
+static func clear_road(profile: SumoProfile, road_id: int) -> bool:
+	var rows := _roads(profile)
+	var before := rows.size()
+	rows = rows.filter(func(r): return int(r.get(KEY_ROAD, -1)) != road_id)
+	if rows.size() == before:
+		return false
+	profile.overrides["roads"] = rows
+	if rows.is_empty():
+		profile.overrides.erase("roads")
 	return true
 
 
@@ -327,7 +424,8 @@ static func netconvert_changed_count(profile: SumoProfile) -> int:
 
 ## 覆盖层里一共有多少条（导出摘要 / 面板引导用）
 static func total_count(profile: SumoProfile) -> int:
-	return _junctions(profile).size() + _lanes(profile).size() + _connections(profile).size()
+	return _junctions(profile).size() + _lanes(profile).size() + _connections(profile).size() \
+		+ _roads(profile).size()
 
 
 ## 车道/连接/路口被删掉后，清掉指向它的孤儿行。
@@ -352,6 +450,14 @@ static func prune(doc: Doc, profile: SumoProfile) -> int:
 		profile.overrides.erase("connections")
 	else:
 		profile.overrides["connections"] = kept_c
+
+	var rows_r := _roads(profile)
+	var kept_r := rows_r.filter(func(r): return not doc.find_road(int(r.get(KEY_ROAD, -1))).is_empty())
+	removed += rows_r.size() - kept_r.size()
+	if kept_r.is_empty():
+		profile.overrides.erase("roads")
+	else:
+		profile.overrides["roads"] = kept_r
 
 	var rows_j := _junctions(profile)
 	var kept_j := rows_j.filter(func(r): return not doc.find_node(int(r.get(KEY_JUNCTION, -1))).is_empty())

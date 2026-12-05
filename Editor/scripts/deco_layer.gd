@@ -28,7 +28,8 @@ func _process(_delta: float) -> void:
 ##   （用浮点累加做签名会在实例很多时丢精度，那种"偶发不刷新"的 bug 最难查）。
 func _state_sig(doc: Doc) -> String:
 	var parts := PackedStringArray()
-	parts.append("%d|%d" % [doc.decos.size(), EditorApp.selected_deco])
+	# ★ 末位是配色版本号：选中框/缺图红叉用的是令牌色，换配色要重画
+	parts.append("%d|%d|%d" % [doc.decos.size(), EditorApp.selected_deco, UITokens.revision])
 	for d in doc.decos:
 		parts.append("%d/%.2f/%.2f/%.1f/%.3f/%d/%s/%d/%d/%d/%s" % [
 			int(d.get("id", -1)), float(d.get("x", 0.0)), float(d.get("y", 0.0)),

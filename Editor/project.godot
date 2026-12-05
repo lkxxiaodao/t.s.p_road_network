@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="路网编辑器"
-config/version="0.1.0"
+config/version="0.2.0"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.7", "C#", "Forward Plus")
 boot_splash/show_image=false
@@ -19,6 +19,7 @@ config/icon="res://icon.png"
 
 [autoload]
 
+ThemeBus="*res://scripts/app/theme_bus.gd"
 EditorApp="*uid://b1vwh8fn8sb2w"
 
 [display]

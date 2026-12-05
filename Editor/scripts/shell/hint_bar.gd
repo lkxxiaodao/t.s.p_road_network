@@ -126,12 +126,9 @@ func _key_chip(text: String) -> Label:
 	return l
 
 
-func _gap() -> ColorRect:
-	var c := ColorRect.new()
-	c.color = UITokens.SURFACE_3
-	c.custom_minimum_size = Vector2(1, 14)
+func _gap() -> ThemedLine:
+	var c := ThemedLine.make("surface_3", Vector2(1, 14))
 	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return c
 
 

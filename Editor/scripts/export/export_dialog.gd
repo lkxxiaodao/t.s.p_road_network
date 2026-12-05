@@ -40,8 +40,8 @@ func _ready() -> void:
 	title = "导出为其他格式"
 	exclusive = false
 	min_size = Vector2i(720, 640)
-	theme = load("res://ui/editor_theme.tres")
-	EditorApp.prep_window(self)        # ★ 窗口底透明：圆角外面才不会露出深灰方块（E91 C19）
+	EditorApp.prep_window(self)        # ★ 窗口底透明 + 挂当前主题（不是烘好的 .tres！）
+	ThemeBus.changed.connect(_on_theme_changed)
 	_settings = SettingsScript.load_settings()
 	_build()
 	_build_dialogs()
@@ -50,17 +50,57 @@ func _ready() -> void:
 	_refresh_state()
 
 
+## 记下"这个控件的字色跟哪个令牌"，主题变了统一重刷。
+## ★ 直接 `add_theme_color_override(…, UITokens.XXX)` 的话，换配色后覆盖值不会跟着变。
+var _tinted: Array = []      ## [[Control, token], ...]
+
+
+func _tint(c: Control, token: String) -> void:
+	if c == null:
+		return
+	for e in _tinted:
+		if e[0] == c:
+			e[1] = token
+			_apply_tint(c, token)
+			return
+	_tinted.append([c, token])
+	_apply_tint(c, token)
+
+
+func _apply_tint(c: Control, token: String) -> void:
+	if is_instance_valid(c):
+		c.add_theme_color_override("font_color", UITokens.c(token))
+
+
+func _on_theme_changed(_palette_id: String) -> void:
+	for e in _tinted:
+		_apply_tint(e[0], e[1])
+
+
 func _build() -> void:
-	# ★ 不再铺 `Clay.flat()`：那是"桌面"的奶油色（SURFACE_0），会把窗口自己的圆角卡面
-	#   盖成一整块**方的**奶油纸，于是它看起来不像弹窗、而是画布上的一块纸（E91 C19）。
-	#   留空 = 露出 Window 主题的 SURFACE_1 圆角卡面 + 1px 描边 + 投影，与「退出前保存」等弹窗同一张皮。
+	# ★★ 窗口的投影不能交给 Window 自己的样式盒（2026-12-05）：
+	#   `StyleBoxFlat` 的 shadow 是硬边的，而且窗口绘制被裁在自身矩形内 → 圆角外面四个角
+	#   会被填成深色三角（老板报的"弹窗四角有阴影"）。主题里已经把 Window 的投影去掉了，
+	#   这里改成"外圈留 14 px 透明边 + 里面垫一张 clay_panel"—— 软投影烘在 9-patch 图里，
+	#   画在窗口矩形**之内**，四角干净、离地感还在。
+	var rim := MarginContainer.new()
+	rim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	rim.add_theme_constant_override("margin_left", 14)
+	rim.add_theme_constant_override("margin_right", 14)
+	rim.add_theme_constant_override("margin_top", 14)
+	rim.add_theme_constant_override("margin_bottom", 14)
+	add_child(rim)
+
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	rim.add_child(card)
+
+	# clay_panel 自带 S4 内边距，这里不再重复加
 	var margin := MarginContainer.new()
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", UITokens.S4)
-	margin.add_theme_constant_override("margin_right", UITokens.S4)
-	margin.add_theme_constant_override("margin_top", UITokens.S4)
-	margin.add_theme_constant_override("margin_bottom", UITokens.S4)
-	add_child(margin)
+	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	card.add_child(margin)
 
 	# 上下两段：可滚的正文 + **钉住的操作行**。
 	# ★ 以前按钮是正文的最后一行，正文 908 px 高、可视区 748 → 「导出」要滚到最底下才看得见，
@@ -247,7 +287,7 @@ func _build() -> void:
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	# ★ 这一行只写「为什么现在不能导出」，属于拦人的话 → 用语义红（和属性面板的红字冲突提示同一个色），
 	#   原来跟普通灰提示同色，读者会把它当说明扫过去。
-	_hint.add_theme_color_override("font_color", UITokens.CONFLICT)
+	_tint(_hint, "conflict")
 	v.add_child(_hint)
 
 	_summary = Label.new()
@@ -494,7 +534,7 @@ func _on_browse_net() -> void:
 func _on_net_path_changed(_text: String) -> void:
 	_net_ok = false
 	_net_status.text = "路径已改，请点“检测”。"
-	_net_status.add_theme_color_override("font_color", UITokens.INK_2)
+	_tint(_net_status, "ink_2")
 	_refresh_state()
 
 
@@ -508,12 +548,12 @@ func _on_detect() -> void:
 		_net_ok = true
 		_net_version = String(result.get("version", ""))
 		_net_status.text = "已检测到：" + (_net_version if _net_version != "" else found)
-		_net_status.add_theme_color_override("font_color", UITokens.INK_1)   # ★ 成功用主文字色，不再是灰的
+		_tint(_net_status, "ink_1")   # ★ 成功用主文字色，不再是灰的
 	else:
 		_net_ok = false
 		_net_version = ""
 		_net_status.text = "未检测到 netconvert：" + String(result.get("error", ""))
-		_net_status.add_theme_color_override("font_color", UITokens.CONFLICT)  # ★ 失败用语义红
+		_tint(_net_status, "conflict")  # ★ 失败用语义红
 	_refresh_state()
 
 
@@ -630,8 +670,7 @@ func _show_results(result: Dictionary) -> void:
 		if line.contains("✗") or line.contains("未写出"):
 			failed = true
 			break
-	_results.add_theme_color_override("font_color",
-		UITokens.CONFLICT if failed else UITokens.INK_1)
+	_tint(_results, "conflict" if failed else "ink_1")
 	for line in lines:
 		print("[导出] " + line)
 
@@ -643,7 +682,7 @@ func _show_results(result: Dictionary) -> void:
 		if _sumo_stats != null:
 			_sumo_stats.visible = true
 			_sumo_stats.text = "生成好了 —— 可以点「▶ 试跑」看统计，或用 sumo-gui 打开看车。"
-			_sumo_stats.add_theme_color_override("font_color", UITokens.INK_2)
+			_tint(_sumo_stats, "ink_2")
 
 
 func _error_items(raw: Variant) -> Array:
@@ -677,7 +716,7 @@ func _on_run_sumo() -> void:
 	_gui_btn.disabled = true
 	_sumo_stats.visible = true
 	_sumo_stats.text = "正在跑 sumo（%s）…" % EditorApp.current_path.get_file()
-	_sumo_stats.add_theme_color_override("font_color", UITokens.INK_2)
+	_tint(_sumo_stats, "ink_2")
 
 	var r: Dictionary = await EditorApp.run_sumo_and_wait(_last_cfg)
 
@@ -686,14 +725,14 @@ func _on_run_sumo() -> void:
 	_gui_btn.disabled = false
 	if bool(r.get("ok", false)):
 		_sumo_stats.text = EditorApp.sumo_stats_text(r)
-		_sumo_stats.add_theme_color_override("font_color", UITokens.INK_1)
+		_tint(_sumo_stats, "ink_1")
 	else:
 		var msg := "✗ 试跑失败：" + String(r.get("error", "未知原因"))
 		var tail := String(r.get("tail", ""))
 		if tail != "":
 			msg += "\n" + tail.substr(maxi(tail.length() - 600, 0))
 		_sumo_stats.text = msg
-		_sumo_stats.add_theme_color_override("font_color", UITokens.CONFLICT)
+		_tint(_sumo_stats, "conflict")
 		print("[导出] " + msg)
 
 
@@ -711,7 +750,7 @@ func _on_open_gui() -> void:
 	EditorApp.toast(msg, "error")
 	_sumo_stats.visible = true
 	_sumo_stats.text = msg
-	_sumo_stats.add_theme_color_override("font_color", UITokens.CONFLICT)
+	_tint(_sumo_stats, "conflict")
 
 
 func _on_cancel() -> void:

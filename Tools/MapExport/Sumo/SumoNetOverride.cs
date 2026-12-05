@@ -75,7 +75,8 @@ public static class SumoNetOverride
         bool hasJunctions = overrides.Junctions is { Count: > 0 };
         bool hasLanes = overrides.Lanes is { Count: > 0 };
         bool hasConnections = overrides.Connections is { Count: > 0 };
-        if (!hasJunctions && !hasLanes && !hasConnections)
+        bool hasRoads = overrides.Roads is { Count: > 0 };
+        if (!hasJunctions && !hasLanes && !hasConnections && !hasRoads)
         {
             return warnings;                 // ★ 没有覆盖 → 不动文件（基础模式逐字节不变）
         }
@@ -99,6 +100,11 @@ public static class SumoNetOverride
         if (hasConnections)
         {
             changed |= ApplyConnections(doc, overrides.Connections!, spmapLaneToNet, turnByLanePair, warnings);
+        }
+
+        if (hasRoads)
+        {
+            changed |= ApplyRoads(doc, overrides.Roads!, graph, spmapLaneToNet, warnings);
         }
 
         if (!changed)
@@ -334,6 +340,90 @@ public static class SumoNetOverride
         return changed;
     }
 
+    /// <summary>
+    /// 道路级属性 → <c>&lt;edge name / priority&gt;</c>。
+    /// <para>★ 实测（2026-12-05，SUMO 1.28）：改 net.xml 的 <c>edge priority</c>
+    /// <b>不会</b>让 netconvert 重算 <c>&lt;request&gt;</c> 让行表（xodr 里的 priority 也不被采纳）。
+    /// 所以这一项的定位是：<b>名称</b>让 SUMO GUI / 工具链认得这条路；<b>优先级</b>写进标准位置，
+    /// 供读它的工具（路由权重、统计、后续版本）使用，但**不改变现有让行行为** ——
+    /// 要改谁让谁请用「路口控制方式」覆盖或改成信号路口。</para>
+    /// </summary>
+    private static bool ApplyRoads(
+        XDocument doc,
+        List<RoadDto> rows,
+        ExportGraph graph,
+        Dictionary<int, string> spmapToNet,
+        List<string> warnings)
+    {
+        // net 车道 id → 它的 <edge>
+        var edgeByNetLane = new Dictionary<string, XElement>(StringComparer.Ordinal);
+        foreach (XElement lane in doc.Descendants("lane"))
+        {
+            string? id = (string?)lane.Attribute("id");
+            XElement? edge = lane.Parent;
+            if (!string.IsNullOrEmpty(id) && edge != null && edge.Name.LocalName == "edge")
+            {
+                edgeByNetLane[id!] = edge;
+            }
+        }
+
+        bool changed = false;
+        foreach (RoadDto row in rows)
+        {
+            int roadId = row.Road ?? -1;
+            if (roadId < 0)
+            {
+                warnings.Add("道路覆盖：缺少道路 id，已跳过。");
+                continue;
+            }
+
+            if (!graph.Roads.TryGetValue(roadId, out ExportRoad? road))
+            {
+                warnings.Add($"道路 #{roadId}：当前路网里没有这条道路，已跳过。");
+                continue;
+            }
+
+            var edges = new HashSet<XElement>();
+            foreach (ExportLane lane in road.AllLanes)
+            {
+                if (spmapToNet.TryGetValue(lane.Id, out string? netLaneId) &&
+                    edgeByNetLane.TryGetValue(netLaneId, out XElement? edge))
+                {
+                    edges.Add(edge);
+                }
+            }
+
+            if (edges.Count == 0)
+            {
+                warnings.Add($"道路 #{roadId}：net.xml 里找不到对应的边，已跳过。");
+                continue;
+            }
+
+            string name = (row.Name ?? string.Empty).Trim();
+            foreach (XElement edge in edges)
+            {
+                if (name.Length > 0 &&
+                    !string.Equals((string?)edge.Attribute("name"), name, StringComparison.Ordinal))
+                {
+                    edge.SetAttributeValue("name", name);
+                    changed = true;
+                }
+
+                if (row.Priority is int priority)
+                {
+                    string text = priority.ToString(CultureInfo.InvariantCulture);
+                    if (!string.Equals((string?)edge.Attribute("priority"), text, StringComparison.Ordinal))
+                    {
+                        edge.SetAttributeValue("priority", text);
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        return changed;
+    }
+
     // ============================================================
     // 属性写入
     // ============================================================
@@ -444,6 +534,14 @@ public static class SumoNetOverride
         [JsonPropertyName("junctions")] public List<JunctionDto>? Junctions { get; set; }
         [JsonPropertyName("lanes")] public List<LaneDto>? Lanes { get; set; }
         [JsonPropertyName("connections")] public List<ConnectionDto>? Connections { get; set; }
+        [JsonPropertyName("roads")] public List<RoadDto>? Roads { get; set; }
+    }
+
+    private sealed class RoadDto
+    {
+        [JsonPropertyName("road")] public int? Road { get; set; }
+        [JsonPropertyName("name")] public string? Name { get; set; }
+        [JsonPropertyName("priority")] public int? Priority { get; set; }
     }
 
     private sealed class JunctionDto
